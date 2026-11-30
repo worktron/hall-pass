@@ -127,3 +127,11 @@ Done when: tests show `while IFS= read -r l; do echo "$l"; done < f.txt`, `IFS=$
 Do not touch: the other dangerous variables (PATH, LD_*, BASH_ENV and the rest).
 Needs: nothing.
 Touches: src/evaluate.ts or src/inspectors.ts (wherever dangerous env is judged), their tests.
+
+## ssh-public-files-readable · Reading public files under ~/.ssh does not ask
+Written by: hall-pass/weekly-hall-pass-checkin
+Goal: an agent can read the parts of `~/.ssh` that hold no secret. Every path under `~/.ssh` is protected today, so `ssh-keygen -lf ~/.ssh/id_ed25519.pub` (a public key's fingerprint), `ssh-keygen -F host -f ~/.ssh/known_hosts` (is this host known) and `cat ~/.ssh/config` are hard stops (checked on main 1afd307, 2026-11-30). That was 7 hard stops in the week of 23 to 30 Nov and 5 the week before, all approved, from fleet work on Tailscale and Railway hosts. Let reads (not writes) of `~/.ssh/*.pub` and `~/.ssh/known_hosts*` through, for the commands that already read paths (cat, head, grep, ssh-keygen -l/-F and the rest). Decide in the plan whether `~/.ssh/config` and `~/.ssh/*.config` join them: they name hosts and key files but hold no key. Private keys, `authorized_keys` and any write stay protected.
+Done when: tests show `cat ~/.ssh/id_ed25519.pub`, `ssh-keygen -lf ~/.ssh/id_ed25519.pub` and `ssh-keygen -F h -f ~/.ssh/known_hosts` are allowed, while `cat ~/.ssh/id_ed25519`, `cp x ~/.ssh/known_hosts`, `echo k >> ~/.ssh/authorized_keys` and `ssh-keygen -R h` stay hard stops.
+Do not touch: the protected-path list for anything outside `~/.ssh`.
+Needs: nothing.
+Touches: src/config.ts (protected paths), src/paths.ts, their tests.
