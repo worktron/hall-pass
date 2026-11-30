@@ -135,3 +135,11 @@ Done when: tests show `cat ~/.ssh/id_ed25519.pub`, `ssh-keygen -lf ~/.ssh/id_ed2
 Do not touch: the protected-path list for anything outside `~/.ssh`.
 Needs: nothing.
 Touches: src/config.ts (protected paths), src/paths.ts, their tests.
+
+## copy-from-read-only-path · Copying from a read-only path is a read, not a write
+Written by: hall-pass/weekly-hall-pass-checkin
+Goal: a fault. `cat .env` is allowed, but `cp .env $TMPDIR/worktree-env.backup` is a hard stop, "cp matches read-only path **/.env" (checked on main 1afd307, 2026-11-30): the read-only check in src/paths.ts (the `read_only` loop, "block write/delete") looks at every path cp names, its sources included, though cp only writes its destination. 1 of the 6 such hard stops in the week of 23 to 30 Nov was a pure read like this and was approved; the other 5 wrote into a `.env` and are right to stop. For cp (and any other command whose sources and destination are told apart, such as rsync, install and ln's target), check the read-only paths against the destination only, still checking every path against the protected paths.
+Done when: tests show `cp .env /tmp/x.backup` and `cp -t /tmp .env` are allowed, `cp /tmp/x .env` and `cp .env .env.bak` (destination matches `**/.env.*`) stay hard stops, and a protected-path source (`cp ~/.ssh/id_ed25519 /tmp`) is still a hard stop.
+Do not touch: what the read-only and protected path lists hold.
+Needs: nothing.
+Touches: src/paths.ts, src/inspectors.ts if cp's operands are told apart there, their tests.
