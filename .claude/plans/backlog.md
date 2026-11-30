@@ -111,3 +111,11 @@ Done when: tests show `f() { ls "$@"; }; f -la` is allowed, `g() { git "$@"; }; 
 Do not touch: functions defined in another line or sourced from a file (those stay unknown).
 Needs: nothing.
 Touches: src/evaluate.ts, src/parser.ts, their tests, src/hook.test.ts.
+
+## image-android-azure-beeline-commands · Read-only magick, adb, az and beeline commands are recognized
+Written by: hall-pass/weekly-hall-pass-checkin
+Goal: fewer passes to the auto-mode classifier. In the week of 23 to 30 Nov, four tools that are new or growing caused 229 "unknown commands in pipeline" passes: `magick` 95 (23 the week before), `adb` 65 (none before), `beeline` 36 and `az` 33 (none before). The forms seen: `magick identify`/`compare`/`montage`; `adb logcat`, `adb devices`, `adb shell …`, `adb emu kill`; `az account list|show`, `az ad app|sp list|show`, `az role assignment list`, `az provider show`, `az rest --method get`; `beeline history|log|tabs|profiles|which|--help`. Allow the forms that only read: `magick identify`, `adb devices`, `adb logcat -d`, the `az … list|show` forms and `az rest` with `--method get`, and beeline's read commands. Writing forms stay unknown (`az … create|delete|register`, `az rest` with any other method, `adb install|push|emu kill`, `adb shell` with anything but a read the inner-command rules allow). `magick` writing an output file is judged like `cp` onto that path. adb reaches by full path (`/opt/homebrew/share/android-commandlinetools/platform-tools/adb`), so match on the file name. Run `bun run stats --weekly` before and after and say how many lines each addition decides. This sits beside ticket known-dev-and-simulator-commands and can land with it.
+Done when: tests cover each tool's read-only forms (allowed) and a writing form (still a pass), and a replay of the 23 to 30 Nov audit files shows the unknown count for these names falling.
+Do not touch: `$(...)` as a command name; tools already in the safelist.
+Needs: nothing.
+Touches: src/safelist.ts, src/inspectors.ts, their tests.
