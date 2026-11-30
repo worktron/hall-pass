@@ -119,3 +119,11 @@ Done when: tests cover each tool's read-only forms (allowed) and a writing form 
 Do not touch: `$(...)` as a command name; tools already in the safelist.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, their tests.
+
+## ifs-on-read · `IFS=… read` is not a dangerous variable
+Written by: hall-pass/weekly-hall-pass-checkin
+Goal: the usual way to split a line into fields stops asking. `while IFS= read -r l; do …; done < f` and `IFS=, read -r a b <<< "x,y"` ask today as "dangerous env: IFS" (checked on main 1afd307, 2026-11-30), and in auto mode they go to the classifier. In the week of 23 to 30 Nov that was 85 passes, every one of them IFS set in front of `read` (51 `IFS= read`, 23 `IFS=$'\t' read`, the rest `|`, `:`, `-`). Set in front of the `read` builtin, IFS only changes how read splits its input; it runs nothing and does not outlast the command. Allow an IFS assignment that prefixes `read` (or `mapfile`/`readarray`) and nothing else; IFS set on its own (`IFS=x; cmd`) or in front of any other command keeps today's decision.
+Done when: tests show `while IFS= read -r l; do echo "$l"; done < f.txt`, `IFS=$'\t' read -r a b` and `IFS=, read -ra parts <<< "$x"` are allowed, and `IFS=/ ; cmd`, `IFS=x eval "$y"` and `IFS=x bash -c 'echo'` keep the dangerous-variable decision.
+Do not touch: the other dangerous variables (PATH, LD_*, BASH_ENV and the rest).
+Needs: nothing.
+Touches: src/evaluate.ts or src/inspectors.ts (wherever dangerous env is judged), their tests.
