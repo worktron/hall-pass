@@ -170,3 +170,12 @@ Done when: tests show `authorization: Bearer lftv_stand_in_tv_key` and a key `sk
 Do not touch: the key patterns themselves.
 Needs: stand-in-keys-pass built first, or built together.
 Touches: src/secrets.ts, src/secrets.test.ts.
+
+## mktemp-is-safe · mktemp is a known safe command
+Written by: hall-pass/hall-pass-weekly-check
+
+Goal: fewer passes to the auto-mode classifier. `mktemp` is on no safe list, so `O=$(mktemp -d)`, `mktemp -d -t foo` and `f=$(mktemp "$TMPDIR/x.XXXXXX")` pass as "unknown commands in pipeline" (checked by replay on main 4229004, 2026-12-07): 18 passes in the week of 30 Nov to 7 Dec, 7 the week before. mktemp only creates a new empty file or folder and refuses an existing path. Add it to the safelist, and decide in the plan whether a template outside a temp folder (`mktemp ./x.XXXX`) counts as a write to that path, judged like `touch`. Can land with known-dev-and-simulator-commands.
+Done when: tests show `mktemp`, `mktemp -d`, `mktemp -t x` and `O=$(mktemp -d); ls $O` are allowed, and the chosen rule for a template under a protected path (`mktemp ~/.ssh/x.XXXX`) holds.
+Do not touch: how a `$(mktemp -d)` variable is proven a temp folder elsewhere.
+Needs: nothing.
+Touches: src/safelist.ts, src/paths.ts if templates are path-checked, their tests.
