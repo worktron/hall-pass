@@ -161,3 +161,12 @@ Done when: a test shows the PermissionRequest handler writes a native-prompt ent
 Do not touch: hall-pass's decisions; Codex's PermissionRequest handling (src/codex-hook.ts).
 Needs: the user's yes to rerun setup on this Mac, since the hook registration changes.
 Touches: src/install.ts, src/uninstall.ts, src/hook.ts, src/audit.ts, src/weekly.ts, their tests.
+
+## stand-in-marker-words · "stand_in" and "stand-in" mark a key as fake
+Written by: hall-pass/hall-pass-weekly-check
+
+Goal: a fault. In the week of 30 Nov to 7 Dec, 3 of hall-pass's 23 prompts were "secret: Bearer token" on `Bearer lftv_stand_in_tv_key` and on Python heredocs editing lifeform's `tvos/check/stand-in*.ts`, and all 3 ran. Ticket stand-in-keys-pass lists the marker words that make a matched key a stand-in (`not-a-real`, `fake`, `example`, `placeholder`, `dummy`, runs of `x` or `0`) but not `stand_in` or `stand-in`. Add both to that list, under the same rule that the marker must be inside the matched key. Land it with stand-in-keys-pass, or after it.
+Done when: tests show `authorization: Bearer lftv_stand_in_tv_key` and a key `sk-ant-api03-stand-in-key` pass the secret check, while a random Bearer token on a line that mentions "stand-in" elsewhere still prompts.
+Do not touch: the key patterns themselves.
+Needs: stand-in-keys-pass built first, or built together.
+Touches: src/secrets.ts, src/secrets.test.ts.
