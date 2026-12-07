@@ -152,3 +152,12 @@ Done when: tests show `bash "$METAMAX_HOME/scripts/review-branch.sh"` and `bash 
 Do not touch: heavy-run's unwrapping; scripts run with `-c` or from stdin.
 Needs: nothing.
 Touches: src/evaluate.ts, src/decide.ts (passing metamaxHome through), their tests, src/hook.test.ts.
+
+## native-prompts-name-their-command · Each Claude Code permission prompt is logged with the command that caused it
+Written by: hall-pass/hall-pass-weekly-check
+
+Goal: the weekly view can say why Claude Code itself prompted. Native prompts are logged from the Notification hook (`permission_prompt`, registered in src/install.ts), which carries only "Claude needs your permission": no tool, no input, no call id. It also fires only after about six seconds without typing, so a prompt answered quickly is never counted. In the week of 30 Nov to 7 Dec, matching each of the 73 to the last decision in its session put 37 after a hall-pass "all commands safe" allow, many of them Edits or Writes to memory files under the account's Claude config folder (likely Claude Code's own protected paths), but that match is a guess. Claude Code's `PermissionRequest` hook fires when it is about to ask and receives `tool_name`, `tool_input`, `session_id` and `permission_mode` (no `tool_use_id`) (code.claude.com/docs/en/hooks). Register it for Claude Code as a log-only hook that returns no decision, and record a `native-prompt` entry with the tool and input. Have `bun run stats --weekly` list the top native-prompt causes, with what hall-pass decided for the same input. First confirm on this machine that a hook printing nothing leaves the dialog as it was, and decide whether the Notification entry stays (to count prompts nobody answered) or goes.
+Done when: a test shows the PermissionRequest handler writes a native-prompt entry with tool and input and prints no decision. A live check, after `bun run setup` reruns on this Mac with the user's yes, shows a real prompt logged with its command. The weekly view prints native prompts grouped by cause.
+Do not touch: hall-pass's decisions; Codex's PermissionRequest handling (src/codex-hook.ts).
+Needs: the user's yes to rerun setup on this Mac, since the hook registration changes.
+Touches: src/install.ts, src/uninstall.ts, src/hook.ts, src/audit.ts, src/weekly.ts, their tests.
