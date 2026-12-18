@@ -189,3 +189,11 @@ Done when: tests show every form above gets the same decision as its plain spell
 Do not touch: the protected branch and path lists; the read-only SQL rules; `env -S` strings (ticket env-split-string-push).
 Needs: nothing.
 Touches: src/parser.ts, src/parser.test.ts, src/adversarial.test.ts.
+
+## git-patch-id-is-read-only · git patch-id is a known read-only subcommand
+Written by: hall-pass/weekly-hall-pass-check
+Goal: fewer passes to the auto-mode classifier. `git patch-id` reads a diff on standard input and prints a hash, and writes nothing, but it is not in `SAFE_SUBCOMMANDS` (src/git.ts, main 96f9c63). `git diff a b | git patch-id --stable` therefore passes in auto mode and prompts in default mode as "git: unknown subcommand patch-id". That was 142 passes in the week of 7 to 14 Dec, up from 26 the week before, and all 142 ran. Add `patch-id` to the read-only part of the list. On a scratch copy that one word allowed all 142.
+Done when: a test shows `git diff a b | git patch-id --stable` is allowed, and a replay of the 7 to 14 Dec audit files shows no "unknown subcommand patch-id" left.
+Do not touch: other git subcommands.
+Needs: nothing.
+Touches: src/git.ts, its tests.
