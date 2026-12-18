@@ -197,3 +197,16 @@ Done when: a test shows `git diff a b | git patch-id --stable` is allowed, and a
 Do not touch: other git subcommands.
 Needs: nothing.
 Touches: src/git.ts, its tests.
+
+## nl-fd-colima-sandbox-exec · nl, fd, read-only colima and sandbox-exec are recognized
+Written by: hall-pass/weekly-hall-pass-check
+Goal: fewer passes to the auto-mode classifier. In the week of 7 to 14 Dec these four were the only unknown commands on 205 "unknown commands in pipeline" lines (replayed on main 96f9c63): `nl` 81 (1 the week before), `sandbox-exec` 76 (none), `fd` 25 (2), `colima` 23 (none).
+- `nl` numbers lines of a file or standard input: safe, under the same path rules as `cat`.
+- `fd` finds files: safe under the same path rules as `find`, except with `-x`, `-X`, `--exec` or `--exec-batch` (also inside grouped short flags such as `-Hx`), which run a command. Judge those by the command they run, or leave them a pass.
+- `colima list`, `status` and `version` only read. `start`, `stop`, `delete` and the rest stay unknown; 8 of the 23 lines were `start` or `stop`.
+- `sandbox-exec [-f file | -p profile | -n name] [-D key=value]… command` runs the command under restrictions. Treat it as a wrapper, like `nice` and `timeout`: the decision is the inner command's, hard stops included. Flags the walker cannot follow keep today's pass.
+205 is the most this can save: the `colima start`/`stop` lines stay, and a `sandbox-exec` line is allowed only when its inner command is.
+Done when: tests cover an allowed form of each, plus `fd -x rm`, `fd -Hx rm` and `colima delete` (not allowed) and `sandbox-exec -p '(version 1)(allow default)' git push origin main` (the same hard stop as the bare push); a replay of the 7 to 14 Dec audit files says how many lines each addition decides.
+Do not touch: the list in ticket known-dev-and-simulator-commands, though the two can land together.
+Needs: nothing.
+Touches: src/safelist.ts, src/inspectors.ts, src/wrappers.ts, src/paths.ts, their tests.
