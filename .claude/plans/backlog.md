@@ -179,3 +179,13 @@ Done when: tests show `mktemp`, `mktemp -d`, `mktemp -t x` and `O=$(mktemp -d); 
 Do not touch: how a `$(mktemp -d)` variable is proven a temp folder elsewhere.
 Needs: nothing.
 Touches: src/safelist.ts, src/paths.ts if templates are path-checked, their tests.
+
+## backslash-escapes-in-words · Fault: a backslash or $'…' in a word hides a protected push or path
+Written by: hall-pass/weekly-hall-pass-check
+Goal: a fault. hall-pass judges the word as typed, while the shell judges it after removing quoting. `extractWordValue` / `partText` (src/parser.ts, main 96f9c63) return each literal part as shfmt gives it, with its backslashes still in. Replayed on main 96f9c63 on 2026-12-18, in both auto and default mode: `git push origin main` prompts, but `git push origin ma\in`, `git push --force origin ma\in` and `git push origin $'m\x61in'` are allowed, and all three name `main` to the shell. `echo hi > .env` prompts, but `echo hi > .e\nv` and `echo hi > $'.\x65nv'` are allowed, and both write `.env`. It also causes needless passes: SQL quoted as `psql -c 'select 1 where a='\''b'\'''` reaches the read-only check as `a=\'b\'` and fails to parse.
+Render each word the way the shell does: outside quotes a backslash is dropped and the next character kept (a backslash-newline disappears); inside double quotes only before `$`, a backtick, `"`, `\` and a newline; inside single quotes never; `$'…'` decodes its escapes. Decide in the plan how an escaped glob character (`\*`) or an escaped `$` stays distinguishable from a live one for the callers that look for globs or variables.
+Evidence: a trial on a scratch copy that handled the backslashes but not `$'…'` made the backslash forms above prompt and allowed 89 of the 115 "db client: psql" passes of 7 to 14 Dec. The full test suite was not run on that trial. How often the hiding forms occur in real use was not counted.
+Done when: tests show every form above gets the same decision as its plain spelling, `git push origin 'ma\in'` (a literal backslash) does not count as main, and the `'\''` psql query is allowed while the same quoting around a `delete` is not; a replay of the 7 to 14 Dec audit files shows about 89 fewer psql passes, and every other changed decision is explained.
+Do not touch: the protected branch and path lists; the read-only SQL rules; `env -S` strings (ticket env-split-string-push).
+Needs: nothing.
+Touches: src/parser.ts, src/parser.test.ts, src/adversarial.test.ts.
