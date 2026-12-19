@@ -210,3 +210,11 @@ Done when: tests cover an allowed form of each, plus `fd -x rm`, `fd -Hx rm` and
 Do not touch: the list in ticket known-dev-and-simulator-commands, though the two can land together.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, src/wrappers.ts, src/paths.ts, their tests.
+
+## redirects-inside-shell-scripts · Fault: a write to a protected file inside `bash -c` or `eval` is allowed
+Written by: hall-pass/weekly-hall-pass-check
+Goal: a fault. `echo hi > .env` prompts, but `bash -c 'echo hi > .env'`, `bash -c "echo hi > .env"`, `eval 'echo hi > .env'` and `bash -c 'echo hi > ~/.ssh/config'` are allowed, and so is the read `bash -c 'cat < ~/.ssh/config'` (replayed on main 8900146 on 2026-12-18, in auto and default mode). decide.ts checks the redirects of the line it is given (`extractRedirects`, then `checkFilePath`), while the `bash -c` and `eval` inspectors (src/inspectors.ts) parse their script and judge only its commands. Judge a nested script's redirects by the same check: move it out of decide.ts into one function both use. The pipe-target check (`curl … | bash` inside the script) has the same shape and should be looked at in the same plan. Count first, by replay over a few weeks of the audit log, how many real lines change answer.
+Done when: tests show each line above gets the hard stop its bare form gets, `bash -c 'echo hi > out.txt'` stays allowed, and the replay's changed decisions are listed.
+Do not touch: the protected path lists.
+Needs: nothing.
+Touches: src/decide.ts, src/inspectors.ts, src/adversarial.test.ts.
