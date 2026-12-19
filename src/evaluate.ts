@@ -22,7 +22,7 @@ import type { CommandInfo } from "./parser.ts"
 import { expandTilde, type HallPassConfig } from "./config.ts"
 import { isInsideScratchDir, gitTracksFile } from "./repo.ts"
 import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, INJECTION_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
-import { INSPECTORS } from "./inspectors.ts"
+import { INSPECTORS, readShellOptions } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths } from "./paths.ts"
 import { checkCommandFeedback } from "./feedback.ts"
@@ -288,7 +288,8 @@ const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])
  * itself a symlink (git never tracks a path through one, so the file is in
  * the tree). Running the repository's own script by name is the same act as
  * `./scripts/x.sh`, which the safelist never asked about. A `-c` string, a
- * script on stdin (`bash -`, a heredoc, a pipe), an untracked file, a file
+ * script on stdin (`bash -`, a heredoc, a pipe), an option readShellOptions
+ * does not read (`--rcfile x`), an untracked file, a file
  * outside the repository, or no cwd stays with the shell inspector. A
  * relative path has to name such a file from every directory the line could
  * be in (ctx.scope.places), so `cd /tmp/x && bash scripts/y.sh` is judged
@@ -297,17 +298,9 @@ const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])
  */
 function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null {
   if (!ctx.cwd) return null
-  let script: string | null = null
-  for (const arg of cmdInfo.args.slice(1)) {
-    if (arg.startsWith("-")) {
-      // -c, alone or in a cluster (-xc): the program is the next argument, not a file.
-      if (!arg.startsWith("--") && arg.includes("c")) return null
-      continue
-    }
-    script = arg
-    break
-  }
-  if (!script) return null
+  const run = readShellOptions(cmdInfo.args)
+  if (run === "unclear" || !("file" in run) || !run.file) return null
+  const script = run.file
   // metamax's heavy-run script runs its arguments as a command. Recognized,
   // it was unwrapped in step 1 and its command judged; one that reaches here
   // was not recognized (METAMAX_HOME unknown, or the line may change it), so
