@@ -799,10 +799,14 @@ describe("evaluateBashCommand", () => {
       }
     })
     test("running a command on the matches → pass", () => {
-      for (const args of [["-x", "rm"], ["-X", "rm"], ["-Hx", "rm"], ["--exec", "rm"], ["--exec-batch", "rm"], ["--exec=rm"]]) {
+      for (const args of [["-x", "rm"], ["-X", "rm"], ["-Hx", "rm"], ["--exec", "rm"], ["--exec-batch", "rm"], ["--exec=rm"], ["x", "$V", "rm"], ["-$V", "rm"], ["{-x,rm}"]]) {
         expect(decision(...args)).toBe("pass")
       }
     })
+  })
+
+  test("fd fed by xargs → pass, whose input could be -x", () => {
+    expect(evaluateBashCommand(cmd("xargs", "fd"), makeCtx()).decision).toBe("pass")
   })
 
   describe("colima", () => {

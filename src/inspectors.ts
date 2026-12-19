@@ -491,9 +491,11 @@ export const INSPECTORS: Record<string, Inspector> = {
 
   // fd only searches, unless -x, -X, --exec or --exec-batch runs a command on
   // what it finds. Any x in a short cluster counts (`-Hx`, and `-tx` too,
-  // which only names a file type), so no list of fd's options is needed.
+  // which only names a file type), so no list of fd's options is needed. So
+  // does a word that could turn into one: `$V`, `{-x,rm}`, xargs's input.
   fd: (cmdInfo) => {
-    const runs = cmdInfo.args.slice(1).some((a) => /^-[^-]*[xX]/.test(a) || a.startsWith("--exe"))
+    const runs = cmdInfo.args.slice(1).some((a) =>
+      /^-[^-]*[xX]/.test(a) || a.startsWith("--exe") || /^(-.*)?[$`{]/.test(a) || a.includes(XARGS_INPUT))
     return runs ? { decision: "pass", reason: "unknown: fd" } : allow("fd: search")
   },
 
@@ -1664,8 +1666,31 @@ function matchesSafeScript(scriptPath: string, patterns: string[]): boolean {
   return false
 }
 
-/** Shell options whose value is the next word, so it is not the script file. */
-const SHELL_VALUE_OPTIONS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+/**
+ * The inline script a shell runs: its first word after the options, when one
+ * of them is -c, alone or in a cluster (`-lc`, `-ec`). Undefined when that
+ * word is a script file, whose later -c is only an argument. An `o` takes a
+ * value (`-euo pipefail`), as `O` does outside zsh: the next word, or in zsh
+ * the rest of its own.
+ */
+function inlineScript(shell: string, args: string[]): string | undefined {
+  let inline = false
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === "-" || arg === "--") return inline ? args[i + 1] ?? "" : undefined
+    if (arg === "--rcfile" || arg === "--init-file") { i++; continue }
+    if (!/^[-+]/.test(arg)) return inline ? arg : undefined
+    // An option the line does not spell out (`-$X`) could be anything.
+    if (/[^\w+-]/.test(arg)) return undefined
+    if (arg.startsWith("--")) continue
+    for (let at = 1; at < arg.length; at++) {
+      if (arg[at] === "c") inline = true
+      if (arg[at] === "o" && shell === "zsh" && at + 1 < arg.length) break
+      if (arg[at] === "o" || (arg[at] === "O" && shell !== "zsh")) i++
+    }
+  }
+  return inline ? "" : undefined
+}
 
 /**
  * Inspector for sh/bash/zsh -c 'script'.
@@ -1676,19 +1701,7 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   const args = cmdInfo.args
   const shell = cmdInfo.name
 
-  // Find -c flag
-  let script: string | undefined
-  for (let i = 1; i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === "-c") {
-      script = args[i + 1]
-      break
-    }
-    if (SHELL_VALUE_OPTIONS.has(arg)) { i++; continue }
-    // The first word that is not an option names a script file the shell
-    // runs; a -c after it is only that script's argument.
-    if (!/^[-+]./.test(arg) || arg === "--") break
-  }
+  const script = inlineScript(shell, args)
 
   // No -c flag — running a script file. Auto-approve if the script path
   // matches a user-configured safe_scripts glob; otherwise prompt.

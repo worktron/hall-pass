@@ -731,6 +731,8 @@ describe("adversarial: rm on $TMPDIR only when the shell reads the hook's TMPDIR
     'export TMP"DIR"=/Users/someone; rm -rf $TMPDIR/Documents',
     "read TMPD\\IR <<< /Users/someone; rm -rf $TMPDIR/Documents",
     "printf -v TMPD\\IR /Users/someone; rm -rf $TMPDIR/Documents",
+    "env TMPD\\IR=/Users/someone bash -c 'rm -rf $TMPDIR/Documents'",
+    "env TMP'DIR'=/Users/someone bash -c 'rm -rf $TMPDIR/Documents'",
     'S=/tmp/zz; ev\\al "S=$HOME"; rm -rf $S/Documents',
   ]
   for (const cmd of prompted) {
@@ -759,6 +761,19 @@ describe("adversarial: what a wrapper or a shell really runs", () => {
       expect(result.stdout).toBe((await runHook(bare)).stdout)
     })
   }
+
+  for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-euoc pipefail", "-c -x", "-O extglob -c", "-c --"]) {
+    test(`bash ${options} looks inside the script`, async () => {
+      const result = await runHook(`bash ${options} 'git push origin main'`)
+      expectPrompt(result)
+      expect(result.stdout).toBe((await runHook("git push origin main")).stdout)
+      expectAllow(await runHook(`bash ${options} 'ls | head'`))
+    })
+  }
+  test("zsh's -o takes the rest of its word, and -O takes nothing", async () => {
+    expectAllow(await runHook("zsh -oextendedglob -c 'echo hi'"))
+    for (const cmd of ["zsh -ocorrect ls", "zsh -O /tmp/evil.sh -c 'echo hi'", "bash -$c ls", "bash -{c,x} ls"]) expectPrompt(await runHook(cmd))
+  })
 
   for (const cmd of ["bash /tmp/evil.sh -c 'echo hi'", "bash -- /tmp/evil.sh -c 'echo hi'", "bash -x /tmp/evil.sh -c 'echo hi'", "bash -o pipefail /tmp/evil.sh -c 'echo hi'"]) {
     test(`${cmd} runs the file → prompt`, async () => { expectPrompt(await runHook(cmd)) })

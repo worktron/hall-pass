@@ -308,7 +308,9 @@ describe("a shell judged by the repository script it runs", () => {
 
   test("bash -c '...' keeps the inline inspection", () => {
     expect(judge(cmd("bash", "-c", "rm -rf /"), repo).decision).toBe("prompt")
-    expect(judge(cmd("bash", "-xc", "scripts/x.sh"), repo)).toEqual(scriptPrompt("bash"))
+    // The text after -xc is a command the shell runs, as after -c, not a script file.
+    expect(judge(cmd("bash", "-xc", "scripts/x.sh"), repo)).toEqual(judge(cmd("bash", "-c", "scripts/x.sh"), repo))
+    expect(judge(cmd("bash", "-xc", "scripts/x.sh"), repo).decision).toBe("pass")
     expect(judge(cmd("bash", "-c", "echo hi"), repo).decision).toBe("allow")
   })
 
