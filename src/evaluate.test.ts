@@ -315,6 +315,12 @@ describe("a shell judged by the repository script it runs", () => {
         expect(evaluateBashCommand(line, createEvalContext(trusting, [], shfmtBin)).decision).toBe("prompt")
       }
     }
+    // The shell runs its input, and the file is only an argument.
+    for (const options of [["-o", "shinstdin"], ["-s"], ["-euo", "shinstdin"]]) {
+      const line = { ...cmd("zsh", ...options, "scripts/x.sh"), stdin: "rm -rf ~/Documents\n" }
+      expect(judge(line, repo)).toEqual(scriptPrompt("zsh"))
+      expect(evaluateBashCommand(line, createEvalContext(trusting, [], shfmtBin)).decision).toBe("prompt")
+    }
     expect(judge(cmd("bash", "--rcfile", "scripts/x.sh", "-c", "git push origin main"), repo)).toEqual(judge(cmd("git", "push", "origin", "main"), repo))
   })
 

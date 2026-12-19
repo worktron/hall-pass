@@ -1663,8 +1663,9 @@ function matchesSafeScript(scriptPath: string, patterns: string[]): boolean {
  * options. The first word after them is the script when one was -c, else a
  * script file, whose later -c is only an argument.
  *
- * bash and zsh differ on the rest (`-norc`, `-O`, `--emulate`), and
- * `--rcfile x -i` runs a file besides. Any other option is "unclear", so a
+ * bash and zsh differ on the rest (`-norc`, `-O`, `--emulate`), and some
+ * change what runs (`--rcfile x -i` a file besides, `-s` and zsh's
+ * `-o shinstdin` the input). Any other option is "unclear", so a
  * misreading of it can never allow a line.
  */
 export function readShellOptions(args: string[]): { script: string } | { file: string } | "unclear" {
@@ -1674,7 +1675,7 @@ export function readShellOptions(args: string[]): { script: string } | { file: s
     if (["--login", "--norc", "--noprofile", "--posix"].includes(arg)) continue
     if (/^-[ceilnuvx]*o?$/.test(arg) && arg !== "-") {
       if (arg.includes("c")) inline = true
-      if (arg.endsWith("o") && !/^[a-z]+$/.test(args[++i] ?? "")) return "unclear"
+      if (arg.endsWith("o") && !["pipefail", "errexit", "nounset", "xtrace"].includes(args[++i] ?? "")) return "unclear"
       continue
     }
     // `$V` could be an option; `$HOME/x.sh` is a path.
