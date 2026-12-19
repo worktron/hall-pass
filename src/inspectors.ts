@@ -492,11 +492,11 @@ export const INSPECTORS: Record<string, Inspector> = {
   // fd only searches, unless -x, -X, --exec or --exec-batch runs a command on
   // what it finds. Any x in a short cluster counts (`-Hx`, and `-tx` too,
   // which only names a file type), so no list of fd's options is needed. So
-  // does a word that could turn into one: `$V`, `{-x,rm}`, `--ex*` beside a
-  // file of that name, xargs's input.
+  // does a word that could turn into one: `$V`, `{-x,rm}`, `*` or `--ex*`
+  // beside a file of that name, xargs's input.
   fd: (cmdInfo) => {
     const runs = cmdInfo.args.slice(1).some((a) =>
-      /^-[^-]*[xX]/.test(a) || a.startsWith("--exe") || /^[$`{]|^-.*[$`{*?[]/.test(a) || a.includes(XARGS_INPUT))
+      /^-[^-]*[xX]/.test(a) || a.startsWith("--exe") || /^[$`{*?[]|^-.*[$`{*?[]/.test(a) || a.includes(XARGS_INPUT))
     return runs ? { decision: "pass", reason: "unknown: fd" } : allow("fd: search")
   },
 
@@ -1667,42 +1667,30 @@ function matchesSafeScript(scriptPath: string, patterns: string[]): boolean {
   return false
 }
 
-/** bash's long options, which it also takes with one dash (`-norc`). */
-const BASH_LONG_OPTIONS = new Set([
-  "debug", "debugger", "dump-po-strings", "dump-strings", "help", "init-file", "login", "noediting", "noprofile",
-  "norc", "posix", "pretty-print", "protected", "rcfile", "restricted", "verbose", "version", "wordexp",
-])
-
-/** Long options whose value is the next word: bash's two, and zsh's. */
-const LONG_VALUE_OPTIONS = new Set(["init-file", "rcfile", "emulate"])
-
 /**
- * The inline script a shell runs: its first word after the options, when one
- * of them is -c, alone or in a cluster (`-lc`, `-ec`). Undefined when that
- * word is a script file, whose later -c is only an argument. An `o` takes a
- * value (`-euo pipefail`), as `O` does outside zsh: the next word, or in zsh
- * the rest of its own.
+ * What a shell runs, when its options are ones every shell here reads the same
+ * way: clusters of these letters (`-c`, `-lc`, `-euo pipefail`) and these long
+ * options. The first word after them is the script when one was -c, else a
+ * script file, whose later -c is only an argument.
+ *
+ * bash and zsh differ on the rest (`-norc`, `-O`, `--emulate`), and
+ * `--rcfile x -i` runs a file besides. Any other option is "unclear", so a
+ * misreading of it can never allow a line.
  */
-function inlineScript(shell: string, args: string[]): string | undefined {
+function readShellOptions(args: string[]): { script: string } | "file" | "unclear" {
   let inline = false
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!
-    if (arg === "-" || arg === "--") return inline ? args[i + 1] ?? "" : undefined
-    if (!/^[-+]/.test(arg)) return inline ? arg : undefined
-    // An option the line does not spell out (`-$X`) could be anything.
-    if (/[^\w+-]/.test(arg)) return undefined
-    const long = arg.replace(/^--?/, "")
-    if (arg.startsWith("--") || BASH_LONG_OPTIONS.has(long)) {
-      if (LONG_VALUE_OPTIONS.has(long)) i++
+    if (["--login", "--norc", "--noprofile", "--posix"].includes(arg)) continue
+    if (/^-[ceiluvx]*o?$/.test(arg) && arg !== "-") {
+      if (arg.includes("c")) inline = true
+      if (arg.endsWith("o") && !/^[a-z]+$/.test(args[++i] ?? "")) return "unclear"
       continue
     }
-    for (let at = 1; at < arg.length; at++) {
-      if (arg[at] === "c") inline = true
-      if (arg[at] === "o" && shell === "zsh" && at + 1 < arg.length) break
-      if (arg[at] === "o" || (arg[at] === "O" && shell !== "zsh")) i++
-    }
+    if (/^[-+$`{*?[]/.test(arg)) return inline && !/^[-+]/.test(arg) ? { script: arg } : "unclear"
+    return inline ? { script: arg } : "file"
   }
-  return inline ? "" : undefined
+  return inline ? { script: "" } : "file"
 }
 
 /**
@@ -1714,11 +1702,18 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   const args = cmdInfo.args
   const shell = cmdInfo.name
 
-  const script = inlineScript(shell, args)
+  const run = readShellOptions(args)
+  if (run === "unclear") {
+    // Any word could be the script, so a hard stop in one of them counts.
+    for (const word of args.slice(1)) {
+      const result = judgeInlineScript(shell, word, ctx)
+      if (result.decision === "prompt" && result.hard) return result
+    }
+  }
 
   // No -c flag — running a script file. Auto-approve if the script path
   // matches a user-configured safe_scripts glob; otherwise prompt.
-  if (script === undefined) {
+  if (typeof run === "string") {
     const scriptPath = findScriptArg(args)
     if (scriptPath && matchesSafeScript(scriptPath, ctx.config.commands.safe_scripts)) {
       return allow(`${shell}: trusted script ${scriptPath.split("/").pop()}`)
@@ -1726,6 +1721,11 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
     return prompt(`${shell}: script execution`, `Running "${shell}" with a script file`)
   }
 
+  return judgeInlineScript(shell, run.script, ctx)
+}
+
+/** The answer for the commands of a shell's inline script. */
+function judgeInlineScript(shell: string, script: string, ctx: EvalContext): EvalResult {
   if (!script) {
     return prompt(`${shell}: -c with empty script`, `"${shell} -c" with empty script`)
   }

@@ -769,21 +769,28 @@ describe("adversarial: what a wrapper or a shell really runs", () => {
     })
   }
 
-  for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-euoc pipefail", "-c -x", "-O extglob -c", "-c --", "-login -c", "-noprofile -norc -c", "--rcfile /dev/null -c"]) {
+  const push = "'git push origin main'"
+  for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-lic", "-c -x", "--norc --noprofile -c"]) {
     test(`bash ${options} looks inside the script`, async () => {
-      const result = await runHook(`bash ${options} 'git push origin main'`)
+      const result = await runHook(`bash ${options} ${push}`)
       expectPrompt(result)
       expect(result.stdout).toBe((await runHook("git push origin main")).stdout)
       expectAllow(await runHook(`bash ${options} 'ls | head'`))
     })
   }
-  test("zsh's -o takes the rest of its word, and -O takes nothing", async () => {
-    expectAllow(await runHook("zsh -oextendedglob -c 'echo hi'"))
-    for (const cmd of ["zsh -ocorrect ls", "zsh -O /tmp/evil.sh -c 'echo hi'"]) expectPrompt(await runHook(cmd))
-    expect((await runHook("zsh --emulate sh -c 'git push origin main'")).stdout).toBe((await runHook("git push origin main")).stdout)
-  })
-  for (const cmd of ["bash -norc /tmp/evil.sh 'echo hi'", "bash -rcfile ls /tmp/evil.sh", "bash -$c ls", "bash -{c,x} ls"]) {
-    test(`${cmd} may run a file → prompt`, async () => { expectPrompt(await runHook(cmd)) })
+
+  // bash and zsh read these differently, or run a file besides the script.
+  // The harmless word never gets one allowed, and the push is found in any place.
+  const unclear = [
+    "bash -norc X -c 'echo hi'", "bash -norc X 'echo hi'", "bash -login -c X", "bash -x -rcfile X -c 'echo hi'", "bash -c -rcfile X 'echo hi'",
+    "bash --rcfile X -i -c 'echo hi'", "bash -rcfile ls X", "bash -c -norc pipefail X", "bash -O extglob -c X", "bash -euoc pipefail X",
+    "zsh -rcfile X -c 'echo hi'", "zsh --emulate sh -c X", "zsh -ocorrect X", "zsh -O X -c 'echo hi'", "bash -$c X", "bash -{c,x} X", "bash $V X",
+  ]
+  for (const line of unclear) {
+    test(`${line} → prompt, and a protected push in X is a hard stop`, async () => {
+      expectPrompt(await runHook(line.replace("X", "ls")))
+      expect((await runHook(line.replace("X", push))).stdout).toBe((await runHook("git push origin main")).stdout)
+    })
   }
 
   for (const cmd of ["bash /tmp/evil.sh -c 'echo hi'", "bash -- /tmp/evil.sh -c 'echo hi'", "bash -x /tmp/evil.sh -c 'echo hi'", "bash -o pipefail /tmp/evil.sh -c 'echo hi'"]) {

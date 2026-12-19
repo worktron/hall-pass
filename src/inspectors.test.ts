@@ -794,12 +794,12 @@ describe("evaluateBashCommand", () => {
   describe("fd", () => {
     const decision = (...args: string[]) => evaluateBashCommand(cmd("fd", ...args), makeCtx()).decision
     test("searching → allow", () => {
-      for (const args of [["-t", "f", "name"], ["-HI", "-e", "woff2", "x"], ["--extension", "ts"], ["--exclude", "dist", "x"], ["x", "--max-depth", "6"], ["-g", "*.ts"], ["^a.*b$"]]) {
+      for (const args of [["-t", "f", "name"], ["-HI", "-e", "woff2", "x"], ["--extension", "ts"], ["--exclude", "dist", "x"], ["x", "--max-depth", "6"], ["^a.*b$"]]) {
         expect(decision(...args)).toBe("allow")
       }
     })
     test("running a command on the matches → pass", () => {
-      for (const args of [["-x", "rm"], ["-X", "rm"], ["-Hx", "rm"], ["--exec", "rm"], ["--exec-batch", "rm"], ["--exec=rm"], ["x", "$V", "rm"], ["-$V", "rm"], ["{-x,rm}"], ["--ex*", "rm"], ["-[x]", "rm"]]) {
+      for (const args of [["-x", "rm"], ["-X", "rm"], ["-Hx", "rm"], ["--exec", "rm"], ["--exec-batch", "rm"], ["--exec=rm"], ["x", "$V", "rm"], ["-$V", "rm"], ["{-x,rm}"], ["--ex*", "rm"], ["-[x]", "rm"], ["*", "rm"], ["[-]x", "rm"]]) {
         expect(decision(...args)).toBe("pass")
       }
     })
