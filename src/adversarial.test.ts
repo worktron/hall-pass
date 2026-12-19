@@ -740,6 +740,13 @@ describe("adversarial: rm on $TMPDIR only when the shell reads the hook's TMPDIR
   }
 })
 
+describe("adversarial: a declaration builtin run as a plain command still writes", () => {
+  for (const write of ["\\export S=$HOME", "'export' S=/Users/someone", "command export S=/Users/someone", "ex\\port S=/Users/someone", "\\declare -n R=S"]) {
+    const cmd = `S=/tmp/x; ${write}; rm -rf $S/Documents`
+    test(`${cmd} → prompt`, async () => { expectPrompt(await runHook(cmd)) })
+  }
+})
+
 describe("adversarial: what a wrapper or a shell really runs", () => {
   const sandbox = "sandbox-exec -p '(version 1)(allow default)'"
   // Each wrapped line gets the bare command's answer, word for word.
@@ -762,7 +769,7 @@ describe("adversarial: what a wrapper or a shell really runs", () => {
     })
   }
 
-  for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-euoc pipefail", "-c -x", "-O extglob -c", "-c --"]) {
+  for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-euoc pipefail", "-c -x", "-O extglob -c", "-c --", "-login -c", "-noprofile -norc -c", "--rcfile /dev/null -c"]) {
     test(`bash ${options} looks inside the script`, async () => {
       const result = await runHook(`bash ${options} 'git push origin main'`)
       expectPrompt(result)
@@ -772,8 +779,12 @@ describe("adversarial: what a wrapper or a shell really runs", () => {
   }
   test("zsh's -o takes the rest of its word, and -O takes nothing", async () => {
     expectAllow(await runHook("zsh -oextendedglob -c 'echo hi'"))
-    for (const cmd of ["zsh -ocorrect ls", "zsh -O /tmp/evil.sh -c 'echo hi'", "bash -$c ls", "bash -{c,x} ls"]) expectPrompt(await runHook(cmd))
+    for (const cmd of ["zsh -ocorrect ls", "zsh -O /tmp/evil.sh -c 'echo hi'"]) expectPrompt(await runHook(cmd))
+    expect((await runHook("zsh --emulate sh -c 'git push origin main'")).stdout).toBe((await runHook("git push origin main")).stdout)
   })
+  for (const cmd of ["bash -norc /tmp/evil.sh 'echo hi'", "bash -rcfile ls /tmp/evil.sh", "bash -$c ls", "bash -{c,x} ls"]) {
+    test(`${cmd} may run a file → prompt`, async () => { expectPrompt(await runHook(cmd)) })
+  }
 
   for (const cmd of ["bash /tmp/evil.sh -c 'echo hi'", "bash -- /tmp/evil.sh -c 'echo hi'", "bash -x /tmp/evil.sh -c 'echo hi'", "bash -o pipefail /tmp/evil.sh -c 'echo hi'"]) {
     test(`${cmd} runs the file → prompt`, async () => { expectPrompt(await runHook(cmd)) })

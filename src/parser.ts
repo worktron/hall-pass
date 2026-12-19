@@ -387,10 +387,10 @@ const ANSI_C: Record<string, number> = { a: 7, b: 8, e: 27, E: 27, f: 12, n: 10,
 /** Decode the escapes of `$'…'`; a NUL ends the text, as it does in bash. */
 function ansiC(raw: string): string {
   const bytes: number[] = []
-  const tokens = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([abeEfnrtv\\'"?]))|[\s\S]/gu
+  const tokens = /\\(?:x([0-9a-fA-F]{1,2}|\{[0-9a-fA-F]*\}?)|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([abeEfnrtv\\'"?]))|[\s\S]/gu
   for (const m of raw.matchAll(tokens)) {
     const [whole, hex, u4, u8, octal, control, simple] = m
-    if (hex) bytes.push(parseInt(hex, 16))
+    if (hex) bytes.push(parseInt(hex.replace("{", "") || "0", 16) & 0xff)
     else if (u4 ?? u8) {
       const code = parseInt((u4 ?? u8)!, 16)
       bytes.push(...Buffer.from(code <= 0x10ffff ? String.fromCodePoint(code) : whole))

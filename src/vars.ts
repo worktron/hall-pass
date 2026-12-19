@@ -64,6 +64,9 @@ const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "f
 /** Builtins that write a variable named by an argument (printf only with -v: writesWithV). */
 const VARIABLE_WRITERS = new Set(["read", "mapfile", "readarray", "getopts", "unset", "wait"])
 
+/** Builtins that declare, when run as plain commands (`\export S=x`, `command export S=x`); typed bare, shfmt gives a DeclClause. */
+const DECLARATIONS = new Set(["export", "declare", "typeset", "local", "readonly"])
+
 /** Arithmetic evaluates variables' values as expressions, which can assign anything. */
 const ARITHMETIC_NODES = new Set(["ArithmCmd", "ArithmExp", "LetClause", "CStyleLoop"])
 
@@ -225,6 +228,11 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast)):
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
+        else if (DECLARATIONS.has(name)) {
+          // -n and -i, as for a DeclClause below.
+          if (args.some((arg) => /^[-+].*[ni]/.test(literalText(arg) ?? ""))) scan.unbounded = true
+          writerArgs(args)
+        }
         break
       }
       case "DeclClause":
