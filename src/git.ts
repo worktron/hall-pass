@@ -54,7 +54,7 @@ const SAFE_SUBCOMMANDS = new Set([
   "whatchanged", "merge-base", "check-ignore", "annotate", "grep",
   "show-ref", "show-branch", "for-each-ref", "check-attr",
   "check-mailmap", "check-ref-format", "diff-tree", "diff-index",
-  "diff-files", "range-diff", "var", "help",
+  "diff-files", "range-diff", "patch-id", "var", "help",
 
   // Safe local writes
   "add", "commit", "stash", "fetch", "pull", "merge",

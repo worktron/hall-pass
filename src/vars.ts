@@ -35,7 +35,7 @@
  * text resolves; `${S:-x}` and other expansions keep their placeholder.
  */
 
-import { BINARY } from "./parser.ts"
+import { BINARY, unquote } from "./parser.ts"
 
 export interface LiteralVar {
   /** The value the assignment gives the variable. */
@@ -374,14 +374,14 @@ function unquotedText(word: Node): string {
 }
 
 /** The text of a Word made only of literal parts, or null if the shell would expand any of it. */
-function literalText(word: Node): string | null {
+function literalText(word: Node, quoting: "none" | "double" = "none"): string | null {
   const parts = word.Parts as Node[] | undefined
   if (!parts) return null
   let text = ""
   for (const part of parts) {
-    if (part.Type === "Lit" || part.Type === "SglQuoted") text += String(part.Value ?? "")
+    if (part.Type === "Lit" || part.Type === "SglQuoted") text += unquote(part, quoting)
     else if (part.Type === "DblQuoted") {
-      const inner = part.Parts ? literalText(part) : ""
+      const inner = part.Parts ? literalText(part, "double") : ""
       if (inner === null) return null
       text += inner
     } else return null

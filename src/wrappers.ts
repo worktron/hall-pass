@@ -66,6 +66,17 @@ const TRANSPARENT_WRAPPERS = new Map<string, FlagSkipper>([
     if (i < rest.length) i += 1
     return i < rest.length ? i : null
   }],
+
+  // sandbox-exec (-f file | -p profile | -n name) [-D key=value]... command
+  // The profile only takes permissions away, so the command decides.
+  ["sandbox-exec", (rest) => {
+    let i = 0
+    while (rest[i]?.startsWith("-")) {
+      if (!/^-[fpnD]/.test(rest[i]!)) return null
+      i += rest[i]!.length === 2 ? 2 : 1
+    }
+    return i < rest.length ? i : null
+  }],
 ])
 
 /**
@@ -109,8 +120,6 @@ const SCRIPT_SHELLS = new Set(["bash", "sh", "zsh"])
  * is one hall-pass does not know, and the line is judged as written. Run by a
  * shell, only the plain `bash <script> …` form counts: the shell found on
  * PATH (`./bash` could be anything), with no shell flags.
- * The inner command is named as the parser would name it typed bare, and
- * keeps the standard input the line gives the script.
  */
 function heavyRunInner(cmdInfo: CommandInfo, scope: Scope): CommandInfo | null {
   const first = cmdInfo.path ?? cmdInfo.args[0]!
@@ -124,12 +133,21 @@ function heavyRunInner(cmdInfo: CommandInfo, scope: Scope): CommandInfo | null {
   }
   if (rest[0] === "--landing") rest = rest.slice(1)
   if (rest.length === 0 || rest[0]!.startsWith("-")) return null
+  return innerCommand(cmdInfo, rest)
+}
+
+/**
+ * The command a wrapper runs, `rest` being its words: named as the parser
+ * would name it typed bare, and keeping the standard input the line gives
+ * the wrapper.
+ */
+function innerCommand(cmdInfo: CommandInfo, rest: string[]): CommandInfo {
   const word = rest[0]!
   const name = word.split("/").pop()!
   // Everything else about the command carries over: its assignments, and
-  // the standard input the script hands on (a heredoc, a pipe), which the
+  // the standard input the wrapper hands on (a heredoc, a pipe), which the
   // interpreter and database rules read.
-  const { path: _script, ...carried } = cmdInfo
+  const { path: _wrapper, ...carried } = cmdInfo
   return {
     ...carried,
     name,
@@ -160,12 +178,7 @@ export function unwrapCommand(cmdInfo: CommandInfo, scope?: Scope): CommandInfo 
   const innerArgs = rest.slice(innerStart)
   if (innerArgs.length === 0) return cmdInfo
 
-  const innerName = innerArgs[0]!
-  const innerCmd: CommandInfo = {
-    name: innerName,
-    args: innerArgs,
-    assigns: cmdInfo.assigns, // pass through env var assigns
-  }
+  const innerCmd = innerCommand(cmdInfo, innerArgs)
 
   // Recurse to handle nesting
   return unwrapCommand(innerCmd, scope)

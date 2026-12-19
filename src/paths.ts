@@ -25,7 +25,7 @@ export interface PathDecision {
 /** Commands that only read files. */
 const READ_COMMANDS = new Set([
   "cat", "head", "tail", "less", "more", "file", "stat", "wc", "strings",
-  "diff", "md5sum", "sha256sum", "sha1sum", "xxd", "od",
+  "diff", "md5sum", "sha256sum", "sha1sum", "xxd", "od", "nl",
 ])
 
 /** Commands that delete files. */
@@ -41,7 +41,7 @@ const DELETE_COMMANDS = new Set(["rm", "rmdir", "unlink"])
 const PATH_AWARE_COMMANDS = new Set([
   // Read
   "cat", "head", "tail", "less", "more", "file", "stat", "wc", "strings",
-  "diff", "md5sum", "sha256sum", "sha1sum", "xxd", "od",
+  "diff", "md5sum", "sha256sum", "sha1sum", "xxd", "od", "nl",
   // Write
   "cp", "mv", "mkdir", "touch", "tee", "ln", "install",
   // Delete

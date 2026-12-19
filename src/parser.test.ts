@@ -287,3 +287,41 @@ describe("heredoc and herestring stdin", () => {
     })
   })
 })
+
+describe("words read as the shell reads them", () => {
+  // Every word is handed to bash as well, so the expectation is bash's own.
+  const words = [
+    "ma\\in", "\\main", "main\\ x", "a\\\\b", "\\$HOME", "\\*.ts", "\\;", "a\\\nb",
+    "'ma\\in'", "'\\$HOME'", "'a'\\''b'", "''\\'''",
+    '"ma\\in"', '"\\$HOME"', '"a\\"b"', '"a\\\\b"', '"a\\`b"', '"a\\\nb"', '"\\*"',
+    "$'m\\x61in'", "$'\\155ain'", "$'a\\tb\\nc'", "$'it\\'s'", "$'\\\\'", "$'\\q'", "$'\\xc3\\xa9'", "$'\\x6dé'", "$'\\cA'", "$'main\\0x'", "$'\\e[0m'",
+    "ma'i'n", 'm"a"\\i$\'n\'',
+  ]
+
+  test("every quoting form", async () => {
+    const line = `printf '%s\\0' ${words.join(" ")}`
+    const bash = Bun.spawnSync(["bash", "-c", line])
+    expect(bash.exitCode).toBe(0)
+    const expected = bash.stdout.toString().split("\0").slice(0, -1)
+    expect(expected).toHaveLength(words.length)
+    expect(extractCommandInfos(await astOf(line))[0]!.args.slice(2)).toEqual(expected)
+  })
+
+  // macOS's bash 3.2 does not decode these; zsh and bash 4 do.
+  test("unicode escapes", async () => {
+    expect(extractCommandInfos(await astOf("echo $'\\u6dain' $'\\U0000006dain' $'\\u00e9'"))[0]!.args.slice(1)).toEqual(["\u{6da}in", "main", "é"])
+  })
+
+  test("command names and redirect targets", async () => {
+    expect(await commandsIn("g\\it push; \\rm x; $'r\\x6d' x")).toEqual(["git", "rm", "rm"])
+    expect(extractRedirects(await astOf("echo > .e\\nv"))[0]!.path).toBe(".env")
+  })
+
+  test("a heredoc keeps its backslashes unless the shell drops them", async () => {
+    const stdin = async (cmd: string) => extractCommandInfos(await astOf(cmd))[0]!.stdin
+    expect(await stdin("psql <<'EOF'\n\\d t\n\\$x\nEOF")).toBe("\\d t\n\\$x\n")
+    expect(await stdin("psql <<\\EOF\n\\$x\nEOF")).toBe("\\$x\n")
+    expect(await stdin("psql <<EOF\n\\d t \\$x \\\\ \\\"\nEOF")).toBe("\\d t $x \\ \\\"\n")
+    expect(await stdin("cat <<< a\\ b")).toBe("a b")
+  })
+})

@@ -216,8 +216,8 @@ function extractHeredocText(redirs: Array<Record<string, unknown>>): string | nu
     const word = source as Record<string, unknown>
     if (!isFullyLiteral(word)) return null
 
-    const text = extractWordValue(word)
-    if (text !== null) bodies.push(text)
+    const text = op === REDIR.wordHdoc ? extractWordValue(word) : heredocBody(word, redir.Word as Record<string, unknown>)
+    if (text) bodies.push(text)
   }
 
   return bodies.length > 0 ? bodies.join("\n") : null
@@ -362,6 +362,53 @@ function extractAssigns(node: Record<string, unknown>): AssignInfo[] {
   return results
 }
 
+type Quoting = "none" | "double" | "heredoc"
+
+/** The characters a backslash quotes in each place; elsewhere the backslash stays in the word. */
+const ESCAPED: Record<Quoting, RegExp> = {
+  none: /\\([\s\S])/g,
+  double: /\\([$`"\\\n])/g,
+  heredoc: /\\([$`\\\n])/g,
+}
+
+/**
+ * The text the shell makes of a Lit or SglQuoted part. shfmt gives both as
+ * typed, so `ma\in` and `$'m\x61in'` have to lose their quoting here to
+ * read as the `main` the command gets.
+ */
+export function unquote(part: Record<string, unknown>, quoting: Quoting = "none"): string {
+  const raw = String(part.Value ?? "")
+  if (part.Type === "SglQuoted") return part.Dollar ? ansiC(raw) : raw
+  return raw.replace(ESCAPED[quoting], (_m, c: string) => (c === "\n" ? "" : c))
+}
+
+const ANSI_C: Record<string, number> = { a: 7, b: 8, e: 27, E: 27, f: 12, n: 10, r: 13, t: 9, v: 11, "\\": 92, "'": 39, '"': 34, "?": 63 }
+
+/** Decode the escapes of `$'…'`; a NUL ends the text, as it does in bash. */
+function ansiC(raw: string): string {
+  const bytes: number[] = []
+  const tokens = /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|c([\s\S])|([abeEfnrtv\\'"?]))|[\s\S]/gu
+  for (const m of raw.matchAll(tokens)) {
+    const [whole, hex, u4, u8, octal, control, simple] = m
+    if (hex) bytes.push(parseInt(hex, 16))
+    else if (u4 ?? u8) {
+      const code = parseInt((u4 ?? u8)!, 16)
+      bytes.push(...Buffer.from(code <= 0x10ffff ? String.fromCodePoint(code) : whole))
+    } else if (octal) bytes.push(parseInt(octal, 8) & 0xff)
+    else if (control) bytes.push(control.toUpperCase().charCodeAt(0) & 0x1f)
+    else if (simple) bytes.push(ANSI_C[simple]!)
+    else bytes.push(...Buffer.from(whole))
+  }
+  const end = bytes.indexOf(0)
+  return Buffer.from(end < 0 ? bytes : bytes.slice(0, end)).toString("utf8")
+}
+
+/** A heredoc's text: as typed when its delimiter is quoted at all, else with the escapes an unquoted body allows. */
+function heredocBody(body: Record<string, unknown>, delimiter: Record<string, unknown>): string {
+  const quoted = (delimiter.Parts as Array<Record<string, unknown>>).some((p) => p.Type !== "Lit" || String(p.Value).includes("\\"))
+  return (body.Parts as Array<Record<string, unknown>>).map((p) => (quoted ? String(p.Value ?? "") : unquote(p, "heredoc"))).join("")
+}
+
 /**
  * Extract the string value from a shfmt Word node.
  *
@@ -388,12 +435,13 @@ export function extractWordValue(word: Record<string, unknown>, vars?: LiteralVa
 }
 
 function partText(part: Record<string, unknown>, vars?: LiteralVars): string {
-  if (part.Value !== undefined) return String(part.Value)
   switch (part.Type) {
-    case "DblQuoted":
-    case "SglQuoted": {
+    case "Lit":
+    case "SglQuoted":
+      return unquote(part)
+    case "DblQuoted": {
       const inner = part.Parts as Array<Record<string, unknown>> | undefined
-      return inner ? inner.map((p) => partText(p, vars)).join("") : ""
+      return inner ? inner.map((p) => (p.Type === "Lit" ? unquote(p, "double") : partText(p, vars))).join("") : ""
     }
     case "ParamExp": {
       const value = vars ? resolveRead(part, vars) : null

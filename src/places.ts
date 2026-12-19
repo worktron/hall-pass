@@ -22,10 +22,10 @@
  */
 
 import { isAbsolute } from "path"
-import { BINARY, type CommandInfo } from "./parser.ts"
+import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { writesUnnamed } from "./vars.ts"
+import { scanWriters, writesUnnamed } from "./vars.ts"
 
 export interface Scope {
   /** Every directory a relative path may be resolved against; null when a directory change cannot be placed. */
@@ -144,11 +144,33 @@ function leadsWithCd(ast: unknown): boolean {
  * (`NAME=x`, `NAME=x rm …`, `export`, `read`, `for … in`, `unset`,
  * `${NAME:=x}`), and so does a script that can write a variable its text
  * does not name (writesUnnamed: `eval`, `declare $V=…`, arithmetic). A false
- * positive costs only a prompt. `inherited` is the value the script starts
+ * positive costs only a prompt. So does a word that only looks like a read of
+ * the variable (looksLikeRead). `inherited` is the value the script starts
  * with, when the hook knows it: an unquoted `$METAMAX_HOME/scripts/x.sh` then
  * runs a file rather than a command name that could split into `eval`.
  */
 function writesVariable(name: string, ast: unknown, text: string, inherited?: string): boolean {
   const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
+  if (looksLikeRead(name, ast)) return true
+  // The name a builtin writes, read without its quoting: `export TMP"DIR"=x`, `read TMPD\IR`.
+  if (scanWriters(ast).writerText.some((t) => t.includes(name))) return true
   return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined)
+}
+
+/**
+ * True when a word renders as if it started with a read of `NAME` but the
+ * shell reads something else there: a `$` that is plain text (`'$TMPDIR'/x`,
+ * `\$TMPDIR/x`) or another variable (`$TMP"DIR"/x`). The rules that expand
+ * `$TMPDIR` and `$METAMAX_HOME` see only the rendered word.
+ */
+function looksLikeRead(name: string, node: unknown): boolean {
+  if (!node || typeof node !== "object") return false
+  if (Array.isArray(node)) return node.some((item) => looksLikeRead(name, item))
+  const n = node as Node
+  const parts = n.Parts as Node[] | undefined
+  if (parts?.length && new RegExp(`^\\$(${name}(?!\\w)|\\{${name}\\})`).test(extractWordValue(n) ?? "")) {
+    const first = parts[0]!.Type === "DblQuoted" ? (parts[0]!.Parts as Node[] | undefined)?.[0] : parts[0]
+    if (first?.Type !== "ParamExp" || (first.Param as Node | undefined)?.Value !== name) return true
+  }
+  return Object.values(n).some((value) => looksLikeRead(name, value))
 }

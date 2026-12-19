@@ -489,6 +489,20 @@ export const INSPECTORS: Record<string, Inspector> = {
     return allow("find: safe")
   },
 
+  // fd only searches, unless -x, -X, --exec or --exec-batch runs a command on
+  // what it finds. Any x in a short cluster counts (`-Hx`, and `-tx` too,
+  // which only names a file type), so no list of fd's options is needed.
+  fd: (cmdInfo) => {
+    const runs = cmdInfo.args.slice(1).some((a) => /^-[^-]*[xX]/.test(a) || a.startsWith("--exe"))
+    return runs ? { decision: "pass", reason: "unknown: fd" } : allow("fd: search")
+  },
+
+  // Starting, stopping and deleting the virtual machine stay unknown.
+  colima: (cmdInfo) => {
+    const reads = new Set(["list", "ls", "status", "version", "help", "--help", "-h"])
+    return reads.has(cmdInfo.args[1] ?? "") ? allow("colima: read") : { decision: "pass", reason: "unknown: colima" }
+  },
+
   rsync: (cmdInfo) => {
     const args = cmdInfo.args
     // rsync is cp-equivalent for local copies, UNLESS it deletes destination
@@ -1650,6 +1664,9 @@ function matchesSafeScript(scriptPath: string, patterns: string[]): boolean {
   return false
 }
 
+/** Shell options whose value is the next word, so it is not the script file. */
+const SHELL_VALUE_OPTIONS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+
 /**
  * Inspector for sh/bash/zsh -c 'script'.
  * Parses the inline script with shfmt and evaluates each sub-command
@@ -1662,10 +1679,15 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   // Find -c flag
   let script: string | undefined
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === "-c") {
+    const arg = args[i]!
+    if (arg === "-c") {
       script = args[i + 1]
       break
     }
+    if (SHELL_VALUE_OPTIONS.has(arg)) { i++; continue }
+    // The first word that is not an option names a script file the shell
+    // runs; a -c after it is only that script's argument.
+    if (!/^[-+]./.test(arg) || arg === "--") break
   }
 
   // No -c flag — running a script file. Auto-approve if the script path
