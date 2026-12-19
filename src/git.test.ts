@@ -38,6 +38,7 @@ describe("checkGitCommand", () => {
       "git diff-index HEAD",
       "git diff-files",
       "git range-diff main..feat/a main..feat/b",
+      "git patch-id --stable",
       "git var GIT_AUTHOR_IDENT",
       "git help log",
       "git annotate src/hook.ts",

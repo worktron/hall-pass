@@ -155,6 +155,34 @@ describe("unwrapCommand", () => {
     })
   })
 
+  describe("sandbox-exec", () => {
+    test("every flag form is skipped", () => {
+      for (const flags of [["-f", "a.sb"], ["-fa.sb"], ["-p", "(version 1)"], ["-n", "no-network"], ["-D", "K=v", "-f", "a.sb"], ["-DK=v", "-f", "a.sb"]]) {
+        expect(unwrapCommand(cmd("sandbox-exec", ...flags, "git", "push")).args).toEqual(["git", "push"])
+      }
+    })
+
+    test("an unknown flag, or no command → returns as-is", () => {
+      for (const input of [cmd("sandbox-exec", "-z", "ls"), cmd("sandbox-exec", "-f", "a.sb"), cmd("sandbox-exec", "-f")]) {
+        expect(unwrapCommand(input)).toBe(input)
+      }
+    })
+  })
+
+  describe("what the inner command keeps", () => {
+    test("a command given by path takes its file name, and its path beside it", () => {
+      expect(unwrapCommand(cmd("timeout", "30", "/bin/rm", "-rf", "x"))).toEqual({ name: "rm", path: "/bin/rm", args: ["rm", "-rf", "x"], assigns: [] })
+      // The wrapper's own path is not the inner command's.
+      expect(unwrapCommand({ ...cmd("nohup", "ls"), path: "/usr/bin/nohup" }).path).toBeUndefined()
+    })
+
+    test("piped input and heredoc text", () => {
+      const inner = unwrapCommand({ ...cmd("nohup", "nice", "python3", "-"), stdinFromPipe: true, stdin: "x" })
+      expect(inner.stdinFromPipe).toBe(true)
+      expect(inner.stdin).toBe("x")
+    })
+  })
+
   describe("non-wrappers pass through", () => {
     test("bun server.ts → unchanged", () => {
       const input = cmd("bun", "server.ts")

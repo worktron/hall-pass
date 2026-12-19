@@ -22,7 +22,7 @@
  */
 
 import { isAbsolute } from "path"
-import { BINARY, type CommandInfo } from "./parser.ts"
+import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { writesUnnamed } from "./vars.ts"
@@ -144,11 +144,36 @@ function leadsWithCd(ast: unknown): boolean {
  * (`NAME=x`, `NAME=x rm …`, `export`, `read`, `for … in`, `unset`,
  * `${NAME:=x}`), and so does a script that can write a variable its text
  * does not name (writesUnnamed: `eval`, `declare $V=…`, arithmetic). A false
- * positive costs only a prompt. `inherited` is the value the script starts
+ * positive costs only a prompt. The script's words are read without their
+ * quoting too (spellsOtherwise). `inherited` is the value the script starts
  * with, when the hook knows it: an unquoted `$METAMAX_HOME/scripts/x.sh` then
  * runs a file rather than a command name that could split into `eval`.
  */
 function writesVariable(name: string, ast: unknown, text: string, inherited?: string): boolean {
   const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
+  if (spellsOtherwise(name, reads, ast)) return true
   return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined)
+}
+
+/**
+ * True when a word means something else once its quoting is gone than the
+ * script's text shows: it holds the name outside a read (`export TMP"DIR"=x`,
+ * `read TMPD\IR`, `env TMPD\IR=x …`), or it renders as if it started with a
+ * read of `NAME` while the shell reads a plain `$` there (`'$TMPDIR'/x`,
+ * `\$TMPDIR/x`) or another variable (`$TMP"DIR"/x`). The rules that expand
+ * `$TMPDIR` and `$METAMAX_HOME` see only the rendered word.
+ */
+function spellsOtherwise(name: string, reads: RegExp, node: unknown): boolean {
+  if (!node || typeof node !== "object") return false
+  if (Array.isArray(node)) return node.some((item) => spellsOtherwise(name, reads, item))
+  const n = node as Node
+  const parts = n.Parts as Node[] | undefined
+  if (parts?.length) {
+    const word = extractWordValue(n) ?? ""
+    if (word.replace(reads, "").includes(name)) return true
+    const first = parts[0]!.Type === "DblQuoted" ? (parts[0]!.Parts as Node[] | undefined)?.[0] : parts[0]
+    const readsName = first?.Type === "ParamExp" && (first.Param as Node | undefined)?.Value === name
+    if (!readsName && word.search(reads) === 0) return true
+  }
+  return Object.values(n).some((value) => spellsOtherwise(name, reads, value))
 }

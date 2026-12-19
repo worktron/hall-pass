@@ -38,7 +38,7 @@ export const SAFE_COMMANDS = new Set([
   // ── Text processing ──────────────────────────────────────────────────
   "grep", "egrep", "fgrep", "rg", "sort", "uniq",
   "tr", "cut", "wc", "head", "tail", "tee", "jq",
-  "fold", "column", "paste", "comm", "shuf",
+  "nl", "fold", "column", "paste", "comm", "shuf",
   "base64",   // decode/encode only; `base64 -d | sh` is caught by the pipe-target check
 
   // ── File operations ──────────────────────────────────────────────────

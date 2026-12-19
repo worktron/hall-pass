@@ -791,6 +791,39 @@ describe("evaluateBashCommand", () => {
     test("scutil --proxy → allow", () => expectAllow(cmd("scutil", "--proxy")))
   })
 
+  describe("fd", () => {
+    const decision = (...args: string[]) => evaluateBashCommand(cmd("fd", ...args), makeCtx()).decision
+    test("searching → allow", () => {
+      for (const args of [["-t", "f", "name"], ["-HI", "-e", "woff2", "x"], ["--extension", "ts"], ["--exclude", "dist", "x"], ["x", "--max-depth", "6"], ["^a.*b$"]]) {
+        expect(decision(...args)).toBe("allow")
+      }
+    })
+    test("running a command on the matches → pass", () => {
+      for (const args of [["-x", "rm"], ["-X", "rm"], ["-Hx", "rm"], ["--exec", "rm"], ["--exec-batch", "rm"], ["--exec=rm"], ["x", "$V", "rm"], ["-$V", "rm"], ["{-x,rm}"], ["--ex*", "rm"], ["-[x]", "rm"], ["*", "rm"], ["[-]x", "rm"]]) {
+        expect(decision(...args)).toBe("pass")
+      }
+    })
+  })
+
+  test("fd fed by xargs → pass, whose input could be -x", () => {
+    expect(evaluateBashCommand(cmd("xargs", "fd"), makeCtx()).decision).toBe("pass")
+  })
+
+  describe("colima", () => {
+    const decision = (...args: string[]) => evaluateBashCommand(cmd("colima", ...args), makeCtx()).decision
+    test("reading → allow", () => {
+      for (const args of [["list"], ["status", "-p", "work"], ["version"], ["--help"]]) expect(decision(...args)).toBe("allow")
+    })
+    test("anything else → pass", () => {
+      for (const args of [["start"], ["stop"], ["delete"], ["ssh", "--", "rm", "x"], []]) expect(decision(...args)).toBe("pass")
+    })
+  })
+
+  test("nl reads a file, and a protected one prompts", () => {
+    expectAllow(cmd("nl", "-ba", "src/hook.ts"))
+    expectPrompt(cmd("nl", "/Users/someone/.ssh/config"), makeProtectedCtx())
+  })
+
   describe("xcrun", () => {
     test("xcrun --find clang → allow (info query)", () => {
       expectAllow(cmd("xcrun", "--find", "clang"))

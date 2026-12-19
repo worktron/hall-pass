@@ -489,6 +489,23 @@ export const INSPECTORS: Record<string, Inspector> = {
     return allow("find: safe")
   },
 
+  // fd only searches, unless -x, -X, --exec or --exec-batch runs a command on
+  // what it finds. Any x in a short cluster counts (`-Hx`, and `-tx` too,
+  // which only names a file type), so no list of fd's options is needed. So
+  // does a word that could turn into one: `$V`, `{-x,rm}`, `*` or `--ex*`
+  // beside a file of that name, xargs's input.
+  fd: (cmdInfo) => {
+    const runs = cmdInfo.args.slice(1).some((a) =>
+      /^-[^-]*[xX]/.test(a) || a.startsWith("--exe") || /^[$`{*?[]|^-.*[$`{*?[]/.test(a) || a.includes(XARGS_INPUT))
+    return runs ? { decision: "pass", reason: "unknown: fd" } : allow("fd: search")
+  },
+
+  // Starting, stopping and deleting the virtual machine stay unknown.
+  colima: (cmdInfo) => {
+    const reads = new Set(["list", "ls", "status", "version", "help", "--help", "-h"])
+    return reads.has(cmdInfo.args[1] ?? "") ? allow("colima: read") : { decision: "pass", reason: "unknown: colima" }
+  },
+
   rsync: (cmdInfo) => {
     const args = cmdInfo.args
     // rsync is cp-equivalent for local copies, UNLESS it deletes destination
@@ -1625,16 +1642,6 @@ function tailscaleInspector(cmdInfo: CommandInfo, _ctx: EvalContext): EvalResult
   return prompt(`tailscale: ${subcmd}`, `"tailscale ${subcmd}" can change Tailscale network state`)
 }
 
-/** First positional (non-flag) argument after the shell name — the script file. */
-function findScriptArg(args: string[]): string | null {
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]!
-    if (a.startsWith("-")) continue
-    return a
-  }
-  return null
-}
-
 /**
  * Match a script path against the configured safe_scripts globs. Each glob is
  * tested against the path as written and against the basename, so both
@@ -1651,33 +1658,66 @@ function matchesSafeScript(scriptPath: string, patterns: string[]): boolean {
 }
 
 /**
+ * What a shell runs, when its options are ones every shell here reads the same
+ * way: clusters of these letters (`-c`, `-n`, `-euo pipefail`) and these long
+ * options. The first word after them is the script when one was -c, else a
+ * script file, whose later -c is only an argument.
+ *
+ * bash and zsh differ on the rest (`-norc`, `-O`, `--emulate`), and some
+ * change what runs (`--rcfile x -i` a file besides, `-s` and zsh's
+ * `-o shinstdin` the input). Any other option is "unclear", so a
+ * misreading of it can never allow a line.
+ */
+export function readShellOptions(args: string[]): { script: string } | { file: string } | "unclear" {
+  let inline = false
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!
+    if (["--login", "--norc", "--noprofile", "--posix"].includes(arg)) continue
+    if (/^-[ceilnuvx]*o?$/.test(arg) && arg !== "-") {
+      if (arg.includes("c")) inline = true
+      if (arg.endsWith("o") && !["pipefail", "errexit", "nounset", "xtrace"].includes(args[++i] ?? "")) return "unclear"
+      continue
+    }
+    // `$V` could be an option; `$HOME/x.sh` is a path.
+    if (/^([-+`{*?[]|\$(?!\w+\/))/.test(arg)) return inline && !/^[-+]/.test(arg) ? { script: arg } : "unclear"
+    return inline ? { script: arg } : { file: arg }
+  }
+  return inline ? { script: "" } : { file: "" }
+}
+
+/**
  * Inspector for sh/bash/zsh -c 'script'.
  * Parses the inline script with shfmt and evaluates each sub-command
  * through the full pipeline. Without -c, prompts (arbitrary script file).
  */
 function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
-  const args = cmdInfo.args
   const shell = cmdInfo.name
+  const asks = prompt(`${shell}: script execution`, `Running "${shell}" with a script file`)
 
-  // Find -c flag
-  let script: string | undefined
-  for (let i = 1; i < args.length; i++) {
-    if (args[i] === "-c") {
-      script = args[i + 1]
-      break
+  const run = readShellOptions(cmdInfo.args)
+  if (run === "unclear") {
+    // Any word could be the script, so a hard stop in one of them counts.
+    for (const word of cmdInfo.args.slice(1)) {
+      const result = judgeInlineScript(shell, word, ctx)
+      if (result.decision === "prompt" && result.hard) return result
     }
+    return asks
   }
 
   // No -c flag — running a script file. Auto-approve if the script path
   // matches a user-configured safe_scripts glob; otherwise prompt.
-  if (script === undefined) {
-    const scriptPath = findScriptArg(args)
-    if (scriptPath && matchesSafeScript(scriptPath, ctx.config.commands.safe_scripts)) {
-      return allow(`${shell}: trusted script ${scriptPath.split("/").pop()}`)
+  if ("file" in run) {
+    if (run.file && matchesSafeScript(run.file, ctx.config.commands.safe_scripts)) {
+      return allow(`${shell}: trusted script ${run.file.split("/").pop()}`)
     }
-    return prompt(`${shell}: script execution`, `Running "${shell}" with a script file`)
+    return asks
   }
 
+  return judgeInlineScript(shell, run.script, ctx)
+}
+
+/** The answer for the commands of a shell's inline script. */
+function judgeInlineScript(shell: string, script: string, ctx: EvalContext): EvalResult {
   if (!script) {
     return prompt(`${shell}: -c with empty script`, `"${shell} -c" with empty script`)
   }
