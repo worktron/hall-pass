@@ -769,6 +769,17 @@ describe("adversarial: what a wrapper or a shell really runs", () => {
     })
   }
 
+  test("a wrapped psql is judged by its heredoc", async () => {
+    const line = (sql: string) => `timeout 30 psql db <<'EOF'\n${sql};\nEOF`
+    expectAllow(await runHook(line("select 1")))
+    expectPrompt(await runHook(line("delete from t")))
+  })
+
+  test("an inline script with a quoted quote is read whole", async () => {
+    expectAllow(await runHook("bash -c 'grep '\\''a b'\\'' x.txt | head'"))
+    expectPrompt(await runHook("bash -c 'echo '\\''a b'\\''; git push origin main'"))
+  })
+
   const push = "'git push origin main'"
   for (const options of ["-c", "-euo pipefail -c", "-o pipefail -c", "-lc", "-ec", "-lic", "-c -x", "--norc --noprofile -c"]) {
     test(`bash ${options} looks inside the script`, async () => {
