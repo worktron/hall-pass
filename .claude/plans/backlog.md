@@ -187,3 +187,12 @@ Done when: tests show each line above gets its plain form's hard stop, the quote
 Do not touch: the protected path and branch lists.
 Needs: nothing.
 Touches: src/parser.ts, src/paths.ts, src/git.ts, src/adversarial.test.ts.
+
+## secret-prompts-say-how-to-avoid-them · When a real key prompts, the agent is told how to keep it out of the command
+Written by: hall-pass/hall-pass-weekly-report
+
+Goal: fewer secret prompts and fewer keys in transcripts and the audit log. In the week of 14 to 21 Dec, 53 of the 128 hall-pass prompts were two real keys pasted into commands again and again: a Render API key in `curl -H 'Authorization: Bearer rnd_…' https://api.render.com/…` (36 prompts, "secret: Bearer token") and a GitHub token in `export GH_TOKEN='gho_…'; gh …` (17 prompts, "secret: GitHub token", 2 sessions). Nearly all were approved, so the agent never learned to stop: an "ask" decision does not reach the agent unless the user refuses. When the secret check (src/secrets.ts) prompts on a key in a Bash line, add an `additionalContext` note telling the agent how to keep the key off the line next time: read it into a variable from a 1Password reference (`op read op://…`), and for a GitHub token use `GH_TOKEN=$(gh auth token --user <login>)`. The note names the key's type, never its value. The prompt itself stays.
+Done when: tests show a Bash line holding a Bearer key and one holding a `gho_` token still prompt and carry the note (with no part of the key in it), and a Write or Edit holding a key prompts as before.
+Do not touch: the key patterns; audit-log redaction (ticket audit-log-redact); stand-in keys (ticket stand-in-keys-pass).
+Needs: nothing.
+Touches: src/secrets.ts, src/decide.ts or src/hook.ts where the note is attached, their tests.
