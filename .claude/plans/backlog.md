@@ -196,3 +196,12 @@ Done when: tests show a Bash line holding a Bearer key and one holding a `gho_` 
 Do not touch: the key patterns; audit-log redaction (ticket audit-log-redact); stand-in keys (ticket stand-in-keys-pass).
 Needs: nothing.
 Touches: src/secrets.ts, src/decide.ts or src/hook.ts where the note is attached, their tests.
+
+## read-only-dd-lima-brotli-printenv-codex · dd, limactl, brotli, printenv, codex and merge-policy are allowed when they only read
+Written by: hall-pass/hall-pass-weekly-report
+
+Goal: fewer passes to the auto-mode classifier. In the week of 14 to 21 Dec these caused about 490 passes. "deferred: dangerous: dd" was 57 (none the week before), all reads like `dd if=<file> bs=1 skip=N count=M 2>/dev/null | tr …` with no `of=`, across 4 sessions. Behind "unknown commands in pipeline", replayed through the weekly view: `merge-policy` 131 (a fleet-written wrapper in ~/.local/bin that runs fleet's bin/ship-check.ts and only answers whether a landing may merge, `merge-policy` and `merge-policy --stage`), `limactl` 123 (`limactl list`, `--version`, `create --help`, plus `create`/`start` that make VMs), `brotli` 90 (`brotli -c -q 11 <file> | wc -c`), `codex` 55 (`codex --version`, `codex --help`, `codex sandbox --help`), `printenv` 35 (`printenv METAMAX_PORT`, one named variable). Allow: `dd` with `if=` and no `of=` (with `of=`, judge it as a write to that path); `limactl list|info|--version` and any `--help`; `brotli` with `-c`/`--stdout` or `-t` (without them it writes a file beside its input, judged like `cp` onto that path); `codex --version`, `--help` and `<sub> --help`; `printenv` with at least one name (bare `printenv` dumps every variable, keys included, and stays unknown); `merge-policy` with no flags or `--stage`. Run `bun run stats --weekly` before and after and say how many lines each addition decides.
+Done when: tests cover each command's read-only forms (allowed) and a writing or dumping form (`dd of=`, `limactl create`, `brotli` without `-c`, bare `printenv`) still passing or judged as a write, and a replay of the 14 to 21 Dec audit files shows the counts for these names falling.
+Do not touch: `$(...)` as a command name; the tools in tickets known-dev-and-simulator-commands and image-android-azure-beeline-commands.
+Needs: nothing.
+Touches: src/safelist.ts, src/inspectors.ts, their tests.
