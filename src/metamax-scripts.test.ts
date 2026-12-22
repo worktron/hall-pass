@@ -111,6 +111,12 @@ describe("metamax's review and verify scripts from another project", () => {
     await allowed(`bash ${home}/scripts/verify-branch.sh`, { metamaxHome: null })
   })
 
+  test("a line that writes METAMAX_HOME by a brace or glob → handed over", async () => {
+    await handedOver(`read -r METAMAX_{HOME,} <<< ${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
+    await handedOver(`export METAMAX_{HOME,}=${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
+    await handedOver(`read -r METAMAX_HOM? <<< ${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
+  })
+
   test("a line that sets METAMAX_HOME first → handed over", async () => {
     await handedOver(`METAMAX_HOME=${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
     await handedOver(`export METAMAX_HOME=${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
@@ -202,6 +208,7 @@ describe("metamax's landing eval", () => {
       "export PATH=/tmp/evil:$PATH; ",
       "read -r PA\\TH <<< /tmp/evil; ",
       "read -r 'PA'TH <<< /tmp/evil; ",
+      "read -r P{A,}TH <<< /tmp/evil; ",
     ]) {
       await handedOver(`${before}${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`)
       await handedOver(`${before}${EVAL}`)

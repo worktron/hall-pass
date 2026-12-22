@@ -98,7 +98,8 @@ export function findLandingEvals(ast: unknown, metamaxHome: string | null, text:
     const n = node as Node
     if (n.Type === "FuncDecl") renames = true
     // A word as the shell reads it, quoting gone: `read -r PA\TH` writes PATH.
-    if (Array.isArray(n.Parts) && extractWordValue(n)?.includes("PATH")) renames = true
+    // A brace in its unquoted text can spell it too (`P{A,}TH`).
+    if (Array.isArray(n.Parts) && (extractWordValue(n)?.includes("PATH") || hasBraceExpansion(n))) renames = true
     if (n.Type === "CallExpr") {
       if (NAME_CHANGERS.has(commandWord(n))) renames = true
       if (isLandingEvalShape(n)) found.add(node)
@@ -157,6 +158,12 @@ function commandWord(call: Node): string {
     if (text !== "command" && text !== "builtin") return text
   }
   return ""
+}
+
+/** True when a word's unquoted text holds a brace expansion (`{a,b}`, `{1..3}`). */
+function hasBraceExpansion(word: Node): boolean {
+  const unquoted = (word.Parts as Node[]).map((p) => (p.Type === "Lit" ? String(p.Value ?? "") : "_")).join("")
+  return /\{[^}]*(,|\.\.)[^}]*\}/.test(unquoted)
 }
 
 function isLit(word: Node, text: string): boolean {

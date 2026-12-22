@@ -243,11 +243,15 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
     if (name === "IFS") scan.unbounded = true
   }
 
-  /** A writer's arguments: their text names what it writes, and an expansion could name anything. */
+  /**
+   * A writer's arguments: their text names what it writes, and an expansion
+   * could name anything, a brace or glob too (`read METAMAX_{HOME,}` writes
+   * METAMAX_HOME).
+   */
   const writerArgs = (words: Node[]) => {
     for (const word of words) {
       const text = literalText(word)
-      if (text === null) scan.unbounded = true
+      if (text === null || NAME_EXPANSION.test(unquotedText(word))) scan.unbounded = true
       else scan.writerText.push(text)
     }
   }
@@ -293,8 +297,9 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
           }
           const word = arg.Value as Node | undefined
           const text = word ? literalText(word) : null
-          // `declare $V`, or -n (nameref) / -i (integer: assignments are arithmetic)
-          if (text === null || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
+          // `declare $V`, `export S{,}=x` (a brace or glob names more than its text),
+          // or -n (nameref) / -i (integer: assignments are arithmetic)
+          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
           else scan.writerText.push(text)
         }
         break
