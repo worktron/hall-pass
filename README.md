@@ -79,7 +79,7 @@ Configurable protection levels:
 
 ### Layer 5: Audit logging + outcome monitoring
 
-A JSON Lines audit log (on by default; past ~5MB it rotates to timestamped archives that `stats`/`eval` still read) records every decision with timestamp, tool, input, decision, reason, and which layer made the call. Each entry also carries the session, permission mode, and `tool_use_id` from Claude Code.
+A JSON Lines audit log (on by default; past ~5MB it rotates to timestamped archives that `stats`/`eval` still read, and archives older than `keep_days`, 60 by default, are deleted at each rotation) records every decision with timestamp, tool, input, decision, reason, and which layer made the call. Each entry also carries the session, permission mode, and `tool_use_id` from Claude Code.
 
 Two observe-only hooks close the loop: a PostToolUse hook records when a tool call actually ran (same `tool_use_id` as its decision), and a Notification hook records when Claude Code shows a native permission prompt. Joining decisions to completions tells you whether the user approved each prompt hall-pass raised:
 
@@ -221,6 +221,10 @@ no_delete = ["**/migrations/**"]
 enabled = true
 # Log file path (default: ~/.config/hall-pass/audit.jsonl)
 path = "~/.config/hall-pass/audit.jsonl"
+# Days of rotated archives to keep; older ones are deleted at each rotation
+# (0, or a value that is not a whole number, keeps all). Global config only: a
+# repository's .hall-pass cannot set it, and a log it moves is never pruned.
+keep_days = 60
 
 [classifier]
 # In auto and plan mode (and bypassPermissions), hand judgment calls to Claude Code's

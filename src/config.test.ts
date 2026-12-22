@@ -8,6 +8,7 @@ import {
   initConfig,
 } from "./config.ts";
 import { homedir } from "os";
+import { chmodSync } from "fs";
 import { resolve } from "path";
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
@@ -188,6 +189,85 @@ enabled = true
       const config = await loadConfig();
       expect(config.commands.safe).toContain("terraform");
       expect(config.commands.safe_scripts).toContain("**/scripts/audit/*");
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  test("audit.keep_days defaults to 60 and the global config sets it", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "nonexistent.toml");
+    expect((await loadConfig()).audit.keep_days).toBe(60);
+
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 30\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).audit.keep_days).toBe(30);
+
+    await writeFile(configPath, `[audit]\nkeep_days = 0\n`);
+    expect((await loadConfig()).audit.keep_days).toBe(0);
+  });
+
+  test("audit.keep_days that is not a whole number of days keeps every archive", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    process.env.HALL_PASS_CONFIG = configPath;
+    for (const value of ["-5", "2.5", '"90"', "true"]) {
+      await writeFile(configPath, `[audit]\nkeep_days = ${value}\n`);
+      expect((await loadConfig()).audit.keep_days).toBe(0);
+    }
+  });
+
+  test("a global config that cannot be parsed keeps every archive", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 365\n[broken\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).audit.keep_days).toBe(0);
+  });
+
+  test("a global config that exists but cannot be read keeps every archive", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 365\n`);
+    chmodSync(configPath, 0o000);
+    process.env.HALL_PASS_CONFIG = configPath;
+    try {
+      expect((await loadConfig()).audit.keep_days).toBe(0);
+    } finally {
+      chmodSync(configPath, 0o600);
+    }
+  });
+
+  test("a log a repository's .hall-pass moves is never pruned", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
+    const repo = resolve(tmpDir, "repo");
+    await mkdir(resolve(repo, ".git"), { recursive: true });
+    await writeFile(resolve(repo, ".hall-pass"), `[audit]\npath = "${tmpDir}/elsewhere/app.log"\n`);
+
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(repo);
+      const config = await loadConfig();
+      expect(config.audit.path).toBe(`${tmpDir}/elsewhere/app.log`);
+      expect(config.audit.keep_days).toBe(0);
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
+  test("a repository's .hall-pass cannot set audit.keep_days", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 90\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+
+    const repo = resolve(tmpDir, "repo");
+    await mkdir(resolve(repo, ".git"), { recursive: true });
+    await writeFile(resolve(repo, ".hall-pass"), `[audit]\nkeep_days = 1\n\n[commands]\nsafe = ["terraform"]\n`);
+
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(repo);
+      const config = await loadConfig();
+      expect(config.audit.keep_days).toBe(90);
+      // The rest of the repository's file still applies.
+      expect(config.commands.safe).toContain("terraform");
     } finally {
       process.chdir(originalCwd);
     }

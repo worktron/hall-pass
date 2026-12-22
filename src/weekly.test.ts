@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join, resolve } from "path"
-import type { AuditEntry } from "./audit.ts"
+import { pruneAuditArchives, type AuditEntry } from "./audit.ts"
 import { comparedKeys, completedIds, diskUse, makeUnknownReplay, unknownNames, weekOf, WEEK_MS, type Replayed } from "./weekly.ts"
 
 const STATS = resolve(import.meta.dir, "stats.ts")
@@ -219,6 +219,30 @@ describe("diskUse", () => {
 })
 
 describe("stats --weekly", () => {
+  test("after pruning at the default 60 days, both weeks report as before", async () => {
+    const pruned = mkdtempSync(join(tmpdir(), "hall-pass-weekly-pruned-"))
+    try {
+      const path = join(pruned, "audit.jsonl")
+      const lines = fixture().map((e) => JSON.stringify(e) + "\n")
+      const stamp = (ms: number) => new Date(ms).toISOString().replace(/[:.]/g, "-")
+      const old = `audit.jsonl.${stamp(UNTIL - 61 * DAY)}`
+      writeFileSync(join(pruned, old), JSON.stringify(decision(at(62 * DAY), "allow", "all commands safe")) + "\n")
+      writeFileSync(`${path}.2026-11-10T00-00-00-000Z`, lines.slice(0, 8).join(""))
+      writeFileSync(path, lines.slice(8).join(""))
+
+      expect(pruneAuditArchives(path, 60, UNTIL).deleted).toEqual([old])
+
+      const until = new Date(UNTIL).toISOString()
+      const callsJudged = (out: string) => out.split("\n").find((l) => l.includes("calls judged"))
+      const [before, after] = await Promise.all([runStats("--weekly", "--until", until, logPath), runStats("--weekly", "--until", until, path)])
+      expect(after.exitCode).toBe(0)
+      expect(callsJudged(after.stdout)).toBe(callsJudged(before.stdout))
+      expect(callsJudged(after.stdout)).toMatch(/calls judged\s+19\s+11/)
+    } finally {
+      rmSync(pruned, { recursive: true, force: true })
+    }
+  })
+
   test("prints this week against last week with every section", async () => {
     const r = await runStats("--weekly", "--until", new Date(UNTIL).toISOString(), logPath)
     expect(r.stderr).toBe("")

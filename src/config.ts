@@ -27,7 +27,12 @@ export interface HallPassConfig {
      */
     exempt_tracked_source_code?: string[];
   };
-  audit: { enabled: boolean; path: string };
+  /**
+   * keep_days: rotated archives dated more than this many days back are
+   * deleted at each rotation (see audit.ts); 0 keeps them all. Read only
+   * from the global config, never from a repository's `.hall-pass`.
+   */
+  audit: { enabled: boolean; path: string; keep_days: number };
   debug: { enabled: boolean };
   /**
    * defer: in permission modes where Claude Code has its own reviewer (the
@@ -97,9 +102,12 @@ const DEFAULT_CONFIG: HallPassConfig = {
   },
   audit: {
     // On by default: decision + outcome entries power `bun run stats`
-    // and `bun run eval`. Rotates past ~5MB (archives kept), see audit.ts.
+    // and `bun run eval`. Rotates past ~5MB; archives older than keep_days
+    // are deleted at rotation, see audit.ts. The weekly view needs 14 days
+    // and eval replays want a few weeks.
     enabled: true,
     path: resolve(homedir(), ".config", "hall-pass", "audit.jsonl"),
+    keep_days: 60,
   },
   debug: { enabled: false },
   classifier: { defer: true },
@@ -181,6 +189,7 @@ function mergeConfig(
     audit: {
       enabled: (audit?.enabled as boolean) ?? defaults.audit.enabled,
       path: (audit?.path as string) ?? defaults.audit.path,
+      keep_days: keepDays(audit?.keep_days) ?? defaults.audit.keep_days,
     },
     debug: {
       enabled: (debug?.enabled as boolean) ?? defaults.debug.enabled,
@@ -202,6 +211,22 @@ function mergeConfig(
       ],
     },
   };
+}
+
+/**
+ * A keep_days value: a whole number of days, 0 or more. Absent takes the
+ * default; anything else (a string, a fraction, a negative) keeps every
+ * archive, since a setting the owner wrote but hall-pass cannot read may
+ * have meant longer than the default, and a deleted archive is gone.
+ */
+function keepDays(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+/** The config with archive deletion off (keep_days 0). */
+function keepAllArchives(config: HallPassConfig): HallPassConfig {
+  return { ...config, audit: { ...config.audit, keep_days: 0 } };
 }
 
 /**
@@ -281,12 +306,22 @@ export async function loadConfig(): Promise<HallPassConfig> {
 
   const globalParsed = await readTomlConfig(getConfigPath());
   if (globalParsed) result = mergeConfig(result, globalParsed);
+  // A global config that exists but cannot be parsed may hold a keep_days
+  // longer than the default, or 0: delete no archives until it reads again.
+  else if (await Bun.file(getConfigPath()).exists()) result = keepAllArchives(result);
 
   const projectConfigPath = findProjectConfig(process.cwd());
   if (projectConfigPath) {
     const projectParsed = await readTomlConfig(projectConfigPath);
     // A repository does not get to name your secrets: [op] is global only.
-    if (projectParsed) result = mergeConfig(result, { ...projectParsed, op: undefined });
+    // Nor how long your audit history is kept: audit.keep_days is global only.
+    if (projectParsed) {
+      const { keep_days: _keepDays, ...projectAudit } = (projectParsed.audit ?? {}) as Record<string, unknown>;
+      result = mergeConfig(result, { ...projectParsed, op: undefined, audit: projectAudit });
+      // A log a repository moved elsewhere is never pruned, so a repository
+      // cannot point archive deletion at a folder of its choosing.
+      if (projectAudit.path !== undefined) result = keepAllArchives(result);
+    }
   }
 
   // The global config grants what threads may do without asking (vaults they
@@ -331,11 +366,15 @@ export function generateDefaultConfig(): string {
 
 [audit]
 # Audit logging is ON by default — it records decisions and outcomes
-# (JSON Lines, rotated past ~5MB with archives kept) and powers
+# (JSON Lines, rotated past ~5MB) and powers
 # \`bun run stats\` and \`bun run eval\`.
 # enabled = false
 # Audit log file path (default: ~/.config/hall-pass/audit.jsonl)
 # path = "~/.config/hall-pass/audit.jsonl"
+# Days of rotated archives to keep; older ones are deleted at each rotation.
+# 0, or a value that is not a whole number, keeps them all. Only this global
+# file can set it, never a repository's.
+# keep_days = 60
 
 [classifier]
 # In auto and plan mode (and bypassPermissions), judgment-call prompts — rm, sudo,

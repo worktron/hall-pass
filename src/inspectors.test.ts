@@ -12,7 +12,7 @@ const TEST_CONFIG: HallPassConfig = {
   commands: { safe: [], db_clients: [], safe_scripts: [] },
   git: { protected_branches: [], safe_subcommands: [] },
   paths: { protected: [], read_only: [], no_delete: [] },
-  audit: { enabled: false, path: "" },
+  audit: { enabled: false, path: "", keep_days: 60 },
   debug: { enabled: false },
   classifier: { defer: true },
   codex: { deny_hard_stops: true },
