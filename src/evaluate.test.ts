@@ -474,8 +474,26 @@ describe("rm and bash <script> follow the line's cd and TMPDIR", () => {
     expect(await judgeLine(`cd ${repo}; bash scripts/x.sh`, evil)).toEqual(SCRIPT_ASK)
   })
 
-  test("an absolute script path is judged by the hook's cwd, as before", async () => {
-    expect(await judgeLine(`cd ${evil} && bash ${resolve(repo, "scripts", "x.sh")}`, repo)).toEqual(ALLOW)
+  test("an absolute script path is judged by the repository that holds it, wherever the line stands", async () => {
+    const tracked = resolve(repo, "scripts", "x.sh")
+    expect(await judgeLine(`cd ${evil} && bash ${tracked}`, repo)).toEqual(ALLOW)
+    expect(await judgeLine(`bash ${tracked}`, evil)).toEqual(ALLOW)
+    expect(await judgeLine(`bash ${tracked}`, scratchpad)).toEqual(ALLOW)
+    expect(await judgeLine(`bash ${tracked}`)).toEqual(ALLOW)
+    expect(await judgeLine(`bash ${resolve(evil, "scripts", "x.sh")}`, repo)).toEqual(SCRIPT_ASK)
+    expect(await judgeLine(`bash ${resolve(repo, "untracked.sh")}`, repo)).toEqual(SCRIPT_ASK)
+    expect(await judgeLine(`bash ${resolve(repo, "scripts", "away.sh")}`, evil)).toEqual(SCRIPT_ASK)
+  })
+
+  test("an untracked file whose name starts with ':' beside the tracked one it would match as pathspec magic → prompt", async () => {
+    const magic = resolve(repo, "scripts", ":x.sh")
+    writeFileSync(magic, "#!/bin/sh\necho untracked\n")
+    try {
+      expect(await judgeLine(`bash ${magic}`, evil)).toEqual(SCRIPT_ASK)
+      expect(await judgeLine(`bash '${resolve(repo, "scripts", ":(top)x.sh")}'`, evil)).toEqual(SCRIPT_ASK)
+    } finally {
+      rmSync(magic, { force: true })
+    }
   })
 
   test("bash -c and eval start where the line is", async () => {

@@ -20,7 +20,8 @@ import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
 import { PIPE_SHELLS } from "./safelist.ts"
 import { literalVariables } from "./vars.ts"
-import { rootScope, scopeOf } from "./places.ts"
+import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
+import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { detectExfilDomain } from "./network.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
@@ -59,8 +60,15 @@ export interface DecideDeps {
   mode?: string
   /** The hook input's `cwd`: where the command runs. Git rules that look at the repository need it. */
   cwd?: string
-  /** Where metamax lives, the hook's own METAMAX_HOME; with it, metamax's heavy-run script is looked through (wrappers.ts). */
+  /**
+   * Where metamax lives, the hook's own METAMAX_HOME; with it, metamax's
+   * heavy-run script is looked through (wrappers.ts), its scripts are judged
+   * as the tracked files they are (evaluate.ts repositoryScript), and its
+   * landing eval is read (metamax-scripts.ts).
+   */
   metamaxHome?: string
+  /** The hook's own LANDING_SCRIPTS, normally unset: what `$LANDING_SCRIPTS` holds when the landing eval set nothing (vars.ts). */
+  landingScripts?: string
 }
 
 /**
@@ -243,8 +251,16 @@ export async function decide(
 
   // Variables the line sets to a path nothing else can change read as that
   // path everywhere below (vars.ts): `f=/x && sed -i … $f` is `sed -i … /x`.
-  const known = literalVariables(ast)
-  const commandInfos = extractCommandInfos(ast, known)
+  // metamax's landing eval sets six variables and nothing else, so it leaves
+  // the line's other variables readable and gives LANDING_SCRIPTS its
+  // folder (metamax-scripts.ts), as long as the line cannot change
+  // METAMAX_HOME.
+  const root = rootScope(deps.cwd, deps.metamaxHome)
+  let landingEvals = findLandingEvals(ast, root.metamaxHome, command)
+  const metamaxHome = metamaxHomeOf(root.metamaxHome, ast, command, landingEvals)
+  if (!metamaxHome) landingEvals = new Set()
+  const known = literalVariables(ast, metamaxHome ? { evals: landingEvals, folder: `${metamaxHome}/${LANDING_FOLDER}`, inherited: deps.landingScripts } : undefined)
+  const commandInfos = extractCommandInfos(ast, known, landingEvals)
   debug("commands", commandInfos.map((c) => c.name))
 
   // Every value a variable could hold on this line (values.ts). The checks
@@ -252,7 +268,7 @@ export async function decide(
   // `E=.env; echo x > $E` stops like `echo x > .env`. A value nobody can read
   // where a protected check looks is a judgment call, held here until every
   // command has had its chance at a hard stop.
-  const values = possibleValues(ast)
+  const values = possibleValues(ast, {}, landingEvals)
   let unreadable: { reason: string; message: string } | null = null
 
   const redirects = extractRedirects(ast, known)
@@ -330,7 +346,7 @@ export async function decide(
   }
 
   // -- Per-command evaluation --
-  const scope = scopeOf(rootScope(deps.cwd, deps.metamaxHome), ast, commandInfos, command)
+  const scope = scopeOf(root, ast, commandInfos, command, landingEvals)
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 

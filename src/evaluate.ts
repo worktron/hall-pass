@@ -16,7 +16,7 @@
  *   7. unknown → prompt
  */
 
-import { resolve, isAbsolute } from "path"
+import { basename, dirname, resolve, isAbsolute } from "path"
 import { lstatSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 import { expandTilde, type HallPassConfig } from "./config.ts"
@@ -27,6 +27,7 @@ import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths } from "./paths.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, type Scope } from "./places.ts"
+import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
 
 export type EvalResult =
@@ -187,6 +188,16 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     if (pathDecision.unknown) onUnknownPath(pathDecision.unknown)
   }
 
+  // 4b. metamax's scripts that push, merge or open a pull request wait for
+  //     the user's yes, so bun, safe for any other file, does not run one
+  //     unasked (`bun "$LANDING_SCRIPTS/open-pr.ts" …`, metamax-scripts.ts).
+  if (name === "bun") {
+    const file = cmdInfo.args.slice(1).find(isPublishingScript)
+    if (file !== undefined) {
+      return { decision: "prompt", reason: `bun: publishing script ${file}`, message: `"${file.split("/").pop()}" pushes, merges or opens a pull request, which waits for the user's yes` }
+    }
+  }
+
   // 5. Safe commands — auto-approve
   if (SAFE_COMMANDS.has(name) || ctx.configSafe.has(name)) {
     return { decision: "allow", reason: `safe: ${name}` }
@@ -283,42 +294,52 @@ const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])
 
 /**
  * `bash <file>` (`sh`, `zsh`) judged by the file it runs. Allowed when the
- * file is a regular file the repository at the hook's cwd tracks
- * (gitTracksFile), named by a literal path with no `..` segment, and is not
- * itself a symlink (git never tracks a path through one, so the file is in
- * the tree). Running the repository's own script by name is the same act as
+ * file is a regular file its repository tracks (gitTracksFile), named by a
+ * literal path with no `..` segment, and is not itself a symlink (git never
+ * tracks a path through one, so the file is in the tree). Running the repository's own script by name is the same act as
  * `./scripts/x.sh`, which the safelist never asked about. A `-c` string, a
  * script on stdin (`bash -`, a heredoc, a pipe), an option readShellOptions
  * does not read (`--rcfile x`), an untracked file, a file
  * outside the repository, or no cwd stays with the shell inspector. A
  * relative path has to name such a file from every directory the line could
  * be in (ctx.scope.places), so `cd /tmp/x && bash scripts/y.sh` is judged
- * by /tmp/x/scripts/y.sh; an absolute one is judged by the hook's cwd, as
- * the path does not move with a `cd`.
+ * by /tmp/x/scripts/y.sh. An absolute one is judged by the repository that
+ * holds it, wherever the line stands: `cd <repo> && bash x.sh` was already
+ * allowed, so typing the path out changes nothing. A leading
+ * `$METAMAX_HOME` reads as the hook's own value (scope.metamaxHome, null
+ * when the line may set it), so metamax's review and verify scripts count
+ * as the tracked files they are. metamax's scripts that push, merge or open
+ * a pull request (isPublishingScript) never pass here: publishing waits for
+ * the user's yes, and auto mode's reviewer, which reads the conversation, is
+ * the check that an agent had it.
  */
 function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null {
-  if (!ctx.cwd) return null
   const run = readShellOptions(cmdInfo.args)
   if (run === "unclear" || !("file" in run) || !run.file) return null
-  const script = run.file
-  // metamax's heavy-run script runs its arguments as a command. Recognized,
-  // it was unwrapped in step 1 and its command judged; one that reaches here
-  // was not recognized (METAMAX_HOME unknown, or the line may change it), so
-  // tracking says nothing about what it will run.
-  if (script.split("/").pop() === "heavy-run.sh") return null
+  const home = ctx.scope.metamaxHome
+  const script = home ? run.file.replace(/^\$(?:METAMAX_HOME(?!\w)|\{METAMAX_HOME\})(?=\/)/, () => home) : run.file
+  // metamax's heavy-run, gate-slot and no-screen scripts run their arguments
+  // as a command, so tracking says nothing about what they will run. A
+  // recognized heavy-run.sh was unwrapped in step 1 and its command judged;
+  // one that reaches here was not recognized (METAMAX_HOME unknown, or the
+  // line may change it).
+  if (runsItsArguments(script)) return null
   if (UNRESOLVABLE_PATH.test(script) || climbsOut(script)) return null
   if (script.startsWith("~") || script.startsWith(":")) return null   // not a plain path, or pathspec magic
-  const places = isAbsolute(script) ? [ctx.cwd] : ctx.scope.places
-  if (!places) return null
-  for (const place of places) {
-    if (!gitTracksFile(place, script)) return null
+  if (isPublishingScript(script)) return null
+  const checks: Array<[dir: string, path: string]> | undefined = isAbsolute(script)
+    ? [[dirname(script), `./${basename(script)}`]]   // `./`: a name starting with `:` is not pathspec magic
+    : ctx.scope.places?.map((place) => [place, script])
+  if (!checks) return null
+  for (const [dir, path] of checks) {
+    if (!gitTracksFile(dir, path)) return null
     try {
-      if (!lstatSync(resolve(place, script)).isFile()) return null
+      if (!lstatSync(resolve(dir, path)).isFile()) return null
     } catch {
       return null
     }
   }
-  return { decision: "allow", reason: `${cmdInfo.name}: repository script ${script}` }
+  return { decision: "allow", reason: `${cmdInfo.name}: repository script ${run.file}` }
 }
 
 /**
