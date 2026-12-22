@@ -174,9 +174,14 @@ describe("metamax's landing eval", () => {
   test("metamax's scripts that run their arguments as a command → handed over, however they are reached", async () => {
     for (const name of ["gate-slot.sh", "no-screen.sh"]) {
       await handedOver(`bash "$METAMAX_HOME/scripts/${name}" rm -rf ~/Workspace/x`)
-      await handedOver(`bash ${home}/scripts/${name} git push origin main`)
+      await handedOver(`bash ${home}/scripts/${name} echo hi`)
       await handedOver(`bash scripts/${name} echo hi`, { cwd: home })
     }
+    // heavy-run.sh is looked through to its command when recognized
+    // (wrappers.ts); unrecognized, as with no METAMAX_HOME, it is not a
+    // tracked script either.
+    await handedOver(`bash ${home}/scripts/heavy-run.sh echo hi`, { metamaxHome: null })
+    await handedOver(`bash scripts/heavy-run.sh echo hi`, { cwd: home, metamaxHome: null })
   })
 
   test("the names it writes are values the line cannot pin down: an earlier BASE does not stand for the pushed branch", async () => {
@@ -195,6 +200,8 @@ describe("metamax's landing eval", () => {
       "builtin hash -p /tmp/evil bun; ",
       "PATH=/tmp/evil:$PATH; ",
       "export PATH=/tmp/evil:$PATH; ",
+      "read -r PA\\TH <<< /tmp/evil; ",
+      "read -r 'PA'TH <<< /tmp/evil; ",
     ]) {
       await handedOver(`${before}${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`)
       await handedOver(`${before}${EVAL}`)

@@ -328,7 +328,7 @@ function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | 
   if (script.startsWith("~") || script.startsWith(":")) return null   // not a plain path, or pathspec magic
   if (isPublishingScript(script)) return null
   const checks: Array<[dir: string, path: string]> | undefined = isAbsolute(script)
-    ? [[dirname(script), basename(script)]]
+    ? [[dirname(script), `./${basename(script)}`]]   // `./`: a name starting with `:` is not pathspec magic
     : ctx.scope.places?.map((place) => [place, script])
   if (!checks) return null
   for (const [dir, path] of checks) {

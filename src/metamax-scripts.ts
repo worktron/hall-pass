@@ -30,6 +30,7 @@ import { lstatSync } from "fs"
 import { resolve } from "path"
 import { gitTracksFile } from "./repo.ts"
 import { isPlainRead } from "./vars.ts"
+import { extractWordValue } from "./parser.ts"
 
 type Node = Record<string, unknown>
 
@@ -96,6 +97,8 @@ export function findLandingEvals(ast: unknown, metamaxHome: string | null, text:
     if (!node || typeof node !== "object") return
     const n = node as Node
     if (n.Type === "FuncDecl") renames = true
+    // A word as the shell reads it, quoting gone: `read -r PA\TH` writes PATH.
+    if (Array.isArray(n.Parts) && extractWordValue(n)?.includes("PATH")) renames = true
     if (n.Type === "CallExpr") {
       if (NAME_CHANGERS.has(commandWord(n))) renames = true
       if (isLandingEvalShape(n)) found.add(node)

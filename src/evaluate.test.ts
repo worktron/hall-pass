@@ -485,6 +485,17 @@ describe("rm and bash <script> follow the line's cd and TMPDIR", () => {
     expect(await judgeLine(`bash ${resolve(repo, "scripts", "away.sh")}`, evil)).toEqual(SCRIPT_ASK)
   })
 
+  test("an untracked file whose name starts with ':' beside the tracked one it would match as pathspec magic → prompt", async () => {
+    const magic = resolve(repo, "scripts", ":x.sh")
+    writeFileSync(magic, "#!/bin/sh\necho untracked\n")
+    try {
+      expect(await judgeLine(`bash ${magic}`, evil)).toEqual(SCRIPT_ASK)
+      expect(await judgeLine(`bash '${resolve(repo, "scripts", ":(top)x.sh")}'`, evil)).toEqual(SCRIPT_ASK)
+    } finally {
+      rmSync(magic, { force: true })
+    }
+  })
+
   test("bash -c and eval start where the line is", async () => {
     expect(await judgeLine(`cd ${evil} && bash -c 'bash scripts/x.sh'`, repo)).toEqual(SCRIPT_ASK)
     expect(await judgeLine("bash -c 'rm -rf src'", scratchpad)).toEqual(ALLOW)
