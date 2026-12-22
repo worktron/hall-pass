@@ -20,8 +20,8 @@
  * the regular file metamax's repository tracks. The caller also makes sure
  * nothing on the line writes METAMAX_HOME (vars.ts scanWriters, places.ts).
  *
- * The landing scripts that push or merge are named here too: they stay with
- * auto mode's reviewer (evaluate.ts repositoryScript), since a push or merge
+ * metamax's scripts that push, merge or open a pull request are named here
+ * too: they stay with auto mode's reviewer (evaluate.ts), since publishing
  * waits for the user's yes and the reviewer reads the conversation.
  */
 
@@ -40,12 +40,24 @@ export const LANDING_EVAL_WRITES: ReadonlySet<string> = new Set([
   "BASE", "MERGE_FLAG", "LINKED_WORKTREE", "LANDING_SCRIPTS", "SUBTHREAD_OF", "TRAILER",
 ])
 
-/** The landing scripts that push a branch or merge one: never allowed by the tracked-script rule. */
-const PUBLISHING_SCRIPTS = /(?:^|\/)scripts\/landing-skills\/(?:push-branch|merge-pr|run-land-main|land-and-wait|land-local|land-remote|push-staging)\.sh$/
+/**
+ * metamax's scripts that push a branch, merge one or open a pull request:
+ * the landing scripts in scripts/landing-skills, and land-main.sh,
+ * land-slot.sh and release.sh beside them, which push main.
+ */
+const PUBLISHING_SCRIPTS: ReadonlySet<string> = new Set([
+  "push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "land-local.sh", "land-remote.sh",
+  "push-staging.sh", "open-pr.ts", "land-main.sh", "land-slot.sh", "release.sh",
+])
 
-/** True when `script`, a path a shell runs, is one of metamax's landing scripts that push or merge. */
-export function publishesBranch(script: string): boolean {
-  return PUBLISHING_SCRIPTS.test(script)
+/**
+ * True when `path`, a file a shell or bun runs, is one of those scripts.
+ * Judged by the file's name, so no spelling of its folder (`./`, `//`, a
+ * `cd` into it, a symlinked folder) gets one through; another repository's
+ * file of the same name is handed over too, which costs only a review.
+ */
+export function isPublishingScript(path: string): boolean {
+  return PUBLISHING_SCRIPTS.has(path.split("/").pop() ?? "")
 }
 
 /**

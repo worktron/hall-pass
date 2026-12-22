@@ -5,7 +5,7 @@ import { tmpdir } from "os"
 import { decide, reasonOf, type HookDecision } from "./decide.ts"
 import { loadConfig, type HallPassConfig } from "./config.ts"
 import { literalVariables } from "./vars.ts"
-import { findLandingEvals, publishesBranch } from "./metamax-landing.ts"
+import { findLandingEvals, isPublishingScript } from "./metamax-landing.ts"
 
 /**
  * metamax's own scripts, run from another project's thread: the review
@@ -32,13 +32,14 @@ function git(dir: string, ...args: string[]): void {
 
 const LANDING = [
   "landing.ts", "gates.sh", "rebase-onto-base.sh", "review.sh", "sync-local.sh",
-  "push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "push-staging.sh",
+  "push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "land-local.sh", "land-remote.sh",
+  "push-staging.sh", "open-pr.ts", "may-merge.ts",
 ]
 
 /** A stand-in for metamax's checkout: its scripts, the landing ones, and heavy-run.sh, all tracked. */
 function metamaxRepository(dir: string): void {
   mkdirSync(resolve(dir, "scripts", "landing-skills"), { recursive: true })
-  for (const name of ["review-branch.sh", "verify-branch.sh", "heavy-run.sh"]) writeFileSync(resolve(dir, "scripts", name), "#!/bin/bash\n")
+  for (const name of ["review-branch.sh", "verify-branch.sh", "heavy-run.sh", "land-main.sh", "land-slot.sh", "release.sh"]) writeFileSync(resolve(dir, "scripts", name), "#!/bin/bash\n")
   for (const name of LANDING) writeFileSync(resolve(dir, "scripts", "landing-skills", name), "#!/bin/bash\n")
   git(dir, "init", "-q")
   git(dir, "add", "scripts")
@@ -141,13 +142,30 @@ describe("metamax's landing eval", () => {
     await allowed(`${EVAL}\nnohup bash "$LANDING_SCRIPTS/gates.sh" > /tmp/gates.log 2>&1 &`)
   })
 
-  test("the scripts that push or merge → handed over, however they are named", async () => {
-    for (const name of ["push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "push-staging.sh"]) {
+  test("the scripts that push, merge or open a pull request → handed over, however their path is spelled", async () => {
+    const folder = resolve(home, "scripts", "landing-skills")
+    for (const name of ["push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "land-local.sh", "land-remote.sh", "push-staging.sh"]) {
       await handedOver(`${EVAL} && bash "$LANDING_SCRIPTS/${name}" "$BASE"`)
       await handedOver(`bash "$METAMAX_HOME/scripts/landing-skills/${name}"`)
+      await handedOver(`bash "$METAMAX_HOME/scripts/landing-skills/./${name}"`)
+      await handedOver(`bash "$METAMAX_HOME/scripts/landing-skills//${name}"`)
       await handedOver(`bash ${home}/scripts/landing-skills/${name}`)
       await handedOver(`bash scripts/landing-skills/${name}`, { cwd: home })
+      await handedOver(`bash landing-skills/${name}`, { cwd: resolve(home, "scripts") })
+      await handedOver(`bash ${name}`, { cwd: folder })
+      await handedOver(`cd ${folder} && bash ${name}`)
     }
+    for (const name of ["land-main.sh", "land-slot.sh", "release.sh"]) {
+      await handedOver(`bash "$METAMAX_HOME/scripts/${name}"`)
+      await handedOver(`bash ${home}/scripts/./${name}`)
+    }
+  })
+
+  test("bun of open-pr.ts, which opens a pull request → handed over; other landing scripts by bun → allow", async () => {
+    await handedOver(`${EVAL} && bun "$LANDING_SCRIPTS/open-pr.ts" "$BASE" "title" /tmp/pr-body.md`)
+    await handedOver('bun "$METAMAX_HOME/scripts/landing-skills/open-pr.ts" main title /tmp/body.md')
+    await handedOver('bun run "$METAMAX_HOME/scripts/landing-skills/open-pr.ts" main title /tmp/body.md')
+    await allowed(`${EVAL} && bun "$LANDING_SCRIPTS/may-merge.ts"`)
   })
 
   test("it leaves the line's own variables readable", async () => {
@@ -213,10 +231,13 @@ describe("the parts", () => {
     expect(known("S=/tmp/a; eval x")).toEqual({})
   })
 
-  test("the scripts that push or merge are known by their folder and name", () => {
-    expect(publishesBranch("/x/scripts/landing-skills/merge-pr.sh")).toBe(true)
-    expect(publishesBranch("scripts/landing-skills/push-branch.sh")).toBe(true)
-    expect(publishesBranch("/x/scripts/landing-skills/gates.sh")).toBe(false)
-    expect(publishesBranch("/x/scripts/merge-pr.sh")).toBe(false)
+  test("the scripts that publish are known by their file name, whatever the folder", () => {
+    expect(isPublishingScript("/x/scripts/landing-skills/merge-pr.sh")).toBe(true)
+    expect(isPublishingScript("scripts/landing-skills/./push-branch.sh")).toBe(true)
+    expect(isPublishingScript("merge-pr.sh")).toBe(true)
+    expect(isPublishingScript("$LANDING_SCRIPTS/open-pr.ts")).toBe(true)
+    expect(isPublishingScript("/x/scripts/release.sh")).toBe(true)
+    expect(isPublishingScript("/x/scripts/landing-skills/gates.sh")).toBe(false)
+    expect(isPublishingScript("/x/scripts/landing-skills/may-merge.ts")).toBe(false)
   })
 })

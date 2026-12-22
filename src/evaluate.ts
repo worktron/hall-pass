@@ -27,7 +27,7 @@ import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths } from "./paths.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, type Scope } from "./places.ts"
-import { publishesBranch } from "./metamax-landing.ts"
+import { isPublishingScript } from "./metamax-landing.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
 
 export type EvalResult =
@@ -188,6 +188,16 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     if (pathDecision.unknown) onUnknownPath(pathDecision.unknown)
   }
 
+  // 4b. metamax's scripts that push, merge or open a pull request wait for
+  //     the user's yes, so bun, safe for any other file, does not run one
+  //     unasked (`bun "$LANDING_SCRIPTS/open-pr.ts" …`, metamax-landing.ts).
+  if (name === "bun") {
+    const file = cmdInfo.args.slice(1).find((arg, i, rest) => !arg.startsWith("-") && !(arg === "run" && i === 0 && rest.length > 1))
+    if (file !== undefined && isPublishingScript(file)) {
+      return { decision: "prompt", reason: `bun: publishing script ${file}`, message: `"${file.split("/").pop()}" pushes, merges or opens a pull request, which waits for the user's yes` }
+    }
+  }
+
   // 5. Safe commands — auto-approve
   if (SAFE_COMMANDS.has(name) || ctx.configSafe.has(name)) {
     return { decision: "allow", reason: `safe: ${name}` }
@@ -298,10 +308,10 @@ const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])
  * allowed, so typing the path out changes nothing. A leading
  * `$METAMAX_HOME` reads as the hook's own value (scope.metamaxHome, null
  * when the line may set it), so metamax's review and verify scripts count
- * as the tracked files they are. metamax's landing scripts that push or
- * merge (publishesBranch) never pass here: a push or merge waits for the
- * user's yes, and auto mode's reviewer, which reads the conversation, is the
- * check that an agent had it.
+ * as the tracked files they are. metamax's scripts that push, merge or open
+ * a pull request (isPublishingScript) never pass here: publishing waits for
+ * the user's yes, and auto mode's reviewer, which reads the conversation, is
+ * the check that an agent had it.
  */
 function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null {
   const run = readShellOptions(cmdInfo.args)
@@ -315,7 +325,7 @@ function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | 
   if (script.split("/").pop() === "heavy-run.sh") return null
   if (UNRESOLVABLE_PATH.test(script) || climbsOut(script)) return null
   if (script.startsWith("~") || script.startsWith(":")) return null   // not a plain path, or pathspec magic
-  if (publishesBranch(script)) return null
+  if (isPublishingScript(script)) return null
   const checks: Array<[dir: string, path: string]> | undefined = isAbsolute(script)
     ? [[dirname(script), basename(script)]]
     : ctx.scope.places?.map((place) => [place, script])
