@@ -215,6 +215,11 @@ describe("metamax's landing eval", () => {
     }
   })
 
+  test("braces inside quotes or a heredoc are not expanded, and leave the eval recognized", async () => {
+    await allowed(`${EVAL} && bash "$LANDING_SCRIPTS/gates.sh" && echo "checked {a,b}"`)
+    await allowed(`${EVAL} && cat <<'EOF'\nimport { a, b } from "x"\nEOF`)
+  })
+
   test("it leaves the line's own variables readable", async () => {
     await allowed(`S=/tmp/hall-pass-landing-x && ${EVAL} && rm -rf $S`)
   })

@@ -98,8 +98,12 @@ export function findLandingEvals(ast: unknown, metamaxHome: string | null, text:
     const n = node as Node
     if (n.Type === "FuncDecl") renames = true
     // A word as the shell reads it, quoting gone: `read -r PA\TH` writes PATH.
-    // A brace in its unquoted text can spell it too (`P{A,}TH`).
-    if (Array.isArray(n.Parts) && (extractWordValue(n)?.includes("PATH") || hasBraceExpansion(n))) renames = true
+    if (Array.isArray(n.Parts) && extractWordValue(n)?.includes("PATH")) renames = true
+    // A brace in a command's or a declaration's unquoted words can spell it
+    // too (`read P{A,}TH`, `export P{A,}TH=x`); quoted text and heredoc
+    // bodies are not expanded, so they do not count.
+    if (n.Type === "CallExpr" && ((n.Args as Node[] | undefined) ?? []).some(hasBraceExpansion)) renames = true
+    if (n.Type === "DeclClause" && ((n.Args as Node[] | undefined) ?? []).some((a) => a.Value !== undefined && hasBraceExpansion(a.Value as Node))) renames = true
     if (n.Type === "CallExpr") {
       if (NAME_CHANGERS.has(commandWord(n))) renames = true
       if (isLandingEvalShape(n)) found.add(node)
@@ -162,7 +166,7 @@ function commandWord(call: Node): string {
 
 /** True when a word's unquoted text holds a brace expansion (`{a,b}`, `{1..3}`). */
 function hasBraceExpansion(word: Node): boolean {
-  const unquoted = (word.Parts as Node[]).map((p) => (p.Type === "Lit" ? String(p.Value ?? "") : "_")).join("")
+  const unquoted = ((word.Parts as Node[] | undefined) ?? []).map((p) => (p.Type === "Lit" ? String(p.Value ?? "") : "_")).join("")
   return /\{[^}]*(,|\.\.)[^}]*\}/.test(unquoted)
 }
 
