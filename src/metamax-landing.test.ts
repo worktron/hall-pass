@@ -1,0 +1,222 @@
+import { afterAll, describe, test, expect } from "bun:test"
+import { resolve } from "path"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
+import { decide, reasonOf, type HookDecision } from "./decide.ts"
+import { loadConfig, type HallPassConfig } from "./config.ts"
+import { literalVariables } from "./vars.ts"
+import { findLandingEvals, publishesBranch } from "./metamax-landing.ts"
+
+/**
+ * metamax's own scripts, run from another project's thread: the review
+ * (`bash "$METAMAX_HOME/scripts/review-branch.sh"`), the verifier by its
+ * full path, and the landing steps after the landing eval
+ * (`eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" --land)"
+ * && bash "$LANDING_SCRIPTS/gates.sh"`). Each is the tracked file of
+ * metamax's repository, so it is allowed like `bash scripts/x.sh` inside a
+ * repository; the landing scripts that push or merge stay with auto mode.
+ */
+
+const bundledShfmt = resolve(import.meta.dir, "..", "bin", "shfmt")
+const shfmtBin = existsSync(bundledShfmt) ? bundledShfmt : "shfmt"
+
+let _config: HallPassConfig | undefined
+async function getConfig(): Promise<HallPassConfig> {
+  return (_config ??= await loadConfig())
+}
+
+function git(dir: string, ...args: string[]): void {
+  const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdout: "ignore", stderr: "pipe" })
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`)
+}
+
+const LANDING = [
+  "landing.ts", "gates.sh", "rebase-onto-base.sh", "review.sh", "sync-local.sh",
+  "push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "push-staging.sh",
+]
+
+/** A stand-in for metamax's checkout: its scripts, the landing ones, and heavy-run.sh, all tracked. */
+function metamaxRepository(dir: string): void {
+  mkdirSync(resolve(dir, "scripts", "landing-skills"), { recursive: true })
+  for (const name of ["review-branch.sh", "verify-branch.sh", "heavy-run.sh"]) writeFileSync(resolve(dir, "scripts", name), "#!/bin/bash\n")
+  for (const name of LANDING) writeFileSync(resolve(dir, "scripts", "landing-skills", name), "#!/bin/bash\n")
+  git(dir, "init", "-q")
+  git(dir, "add", "scripts")
+  git(dir, "commit", "-q", "-m", "init")
+}
+
+// metamax, another project the thread works in, a copy of metamax's layout
+// that no repository tracks, a metamax whose landing.ts is untracked, and
+// one whose landing.ts is a symlink to the untracked copy.
+const root = realpathSync(mkdtempSync(resolve(tmpdir(), "hall-pass-metamax-landing-")))
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+const home = resolve(root, "metamax")
+const project = resolve(root, "project")
+const loose = resolve(root, "loose")
+const untrackedLanding = resolve(root, "metamax-untracked-landing")
+const symlinkedLanding = resolve(root, "metamax-symlinked-landing")
+metamaxRepository(home)
+writeFileSync(resolve(home, "scripts", "untracked.sh"), "#!/bin/bash\n")
+mkdirSync(project)
+git(project, "init", "-q")
+mkdirSync(resolve(loose, "scripts", "landing-skills"), { recursive: true })
+for (const name of ["review-branch.sh", "verify-branch.sh"]) writeFileSync(resolve(loose, "scripts", name), "#!/bin/bash\n")
+for (const name of LANDING) writeFileSync(resolve(loose, "scripts", "landing-skills", name), "#!/bin/bash\n")
+metamaxRepository(untrackedLanding)
+git(untrackedLanding, "rm", "-q", "--cached", "scripts/landing-skills/landing.ts")
+metamaxRepository(symlinkedLanding)
+rmSync(resolve(symlinkedLanding, "scripts", "landing-skills", "landing.ts"))
+symlinkSync(resolve(loose, "scripts", "landing-skills", "landing.ts"), resolve(symlinkedLanding, "scripts", "landing-skills", "landing.ts"))
+
+interface Where { cwd?: string; metamaxHome?: string | null; landingScripts?: string }
+
+/** The line as the hook judges it in auto mode: allowed, or handed to auto mode's reviewer. */
+async function run(command: string, where: Where = {}): Promise<HookDecision> {
+  return decide("Bash", { command }, {
+    config: await getConfig(),
+    shfmtBin,
+    debug: () => {},
+    audit: { log: () => {}, event: () => {} },
+    mode: "auto",
+    cwd: "cwd" in where ? where.cwd : project,
+    metamaxHome: where.metamaxHome === null ? undefined : where.metamaxHome ?? home,
+    landingScripts: where.landingScripts,
+  })
+}
+
+async function allowed(command: string, where?: Where): Promise<void> {
+  const d = await run(command, where)
+  expect({ command, decision: d.decision, reason: reasonOf(d) }).toEqual({ command, decision: "allow", reason: "all commands safe" })
+}
+
+async function handedOver(command: string, where?: Where): Promise<void> {
+  const d = await run(command, where)
+  expect({ command, decision: d.decision }).toEqual({ command, decision: "pass" })
+}
+
+const EVAL = 'eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" --land)"'
+
+describe("metamax's review and verify scripts from another project", () => {
+  test("bash \"$METAMAX_HOME/scripts/review-branch.sh\" → allow, in every spelling of the variable", async () => {
+    await allowed('bash "$METAMAX_HOME/scripts/review-branch.sh"')
+    await allowed('bash "${METAMAX_HOME}/scripts/review-branch.sh"')
+    await allowed("bash $METAMAX_HOME/scripts/review-branch.sh")
+    await allowed('bash "$METAMAX_HOME/scripts/review-branch.sh" 2>&1 | tail -40')
+  })
+
+  test("bash /abs/path/to/metamax/scripts/verify-branch.sh from another repository's cwd → allow, with no cwd too", async () => {
+    await allowed(`bash ${home}/scripts/verify-branch.sh`)
+    await allowed(`bash ${home}/scripts/verify-branch.sh`, { cwd: undefined })
+    await allowed(`bash ${home}/scripts/verify-branch.sh`, { metamaxHome: null })
+  })
+
+  test("a line that sets METAMAX_HOME first → handed over", async () => {
+    await handedOver(`METAMAX_HOME=${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
+    await handedOver(`export METAMAX_HOME=${loose}; bash "$METAMAX_HOME/scripts/review-branch.sh"`)
+    await handedOver(`METAMAX_HOME=${untrackedLanding}; bash "$METAMAX_HOME/scripts/untracked.sh"`)
+  })
+
+  test("an untracked script under $METAMAX_HOME, or a file no repository tracks → handed over", async () => {
+    await handedOver('bash "$METAMAX_HOME/scripts/untracked.sh"')
+    await handedOver(`bash ${loose}/scripts/verify-branch.sh`)
+  })
+
+  test("no METAMAX_HOME where hall-pass runs → handed over", async () => {
+    await handedOver('bash "$METAMAX_HOME/scripts/review-branch.sh"', { metamaxHome: null })
+  })
+})
+
+describe("metamax's landing eval", () => {
+  test("the eval alone, and bun of a script in the folder it names → allow", async () => {
+    await allowed(EVAL)
+    await allowed('eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts")"')
+    await allowed(`${EVAL} && bun "$LANDING_SCRIPTS/may-merge.ts"`)
+  })
+
+  test("bash \"$LANDING_SCRIPTS/<x>.sh\" after it → allow, for the scripts that neither push nor merge", async () => {
+    for (const name of ["gates.sh", "rebase-onto-base.sh", "review.sh", "sync-local.sh"]) {
+      await allowed(`${EVAL} && bash "$LANDING_SCRIPTS/${name}" land`)
+    }
+    await allowed(`cd ${project} && ${EVAL} && bash "$LANDING_SCRIPTS/rebase-onto-base.sh" land; echo "exit=$?"; git log --oneline -3`)
+    await allowed(`${EVAL}\nnohup bash "$LANDING_SCRIPTS/gates.sh" > /tmp/gates.log 2>&1 &`)
+  })
+
+  test("the scripts that push or merge → handed over, however they are named", async () => {
+    for (const name of ["push-branch.sh", "merge-pr.sh", "run-land-main.sh", "land-and-wait.sh", "push-staging.sh"]) {
+      await handedOver(`${EVAL} && bash "$LANDING_SCRIPTS/${name}" "$BASE"`)
+      await handedOver(`bash "$METAMAX_HOME/scripts/landing-skills/${name}"`)
+      await handedOver(`bash ${home}/scripts/landing-skills/${name}`)
+      await handedOver(`bash scripts/landing-skills/${name}`, { cwd: home })
+    }
+  })
+
+  test("it leaves the line's own variables readable", async () => {
+    await allowed(`S=/tmp/hall-pass-landing-x && ${EVAL} && rm -rf $S`)
+  })
+
+  test("a read of $LANDING_SCRIPTS before the eval → handed over", async () => {
+    await handedOver(`bash "$LANDING_SCRIPTS/gates.sh"; ${EVAL}`)
+  })
+
+  test("another flag, a redirect inside, or more words → the eval is not recognized", async () => {
+    for (const inner of ["--branch", "--land 2>/dev/null", "--land extra"]) {
+      await handedOver(`eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" ${inner})" && bash "$LANDING_SCRIPTS/gates.sh"`)
+    }
+    await handedOver('eval $(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" --land)')
+    await handedOver('eval "$(bun $METAMAX_HOME/scripts/landing-skills/landing.ts --land)"')
+    await handedOver('eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" --land)" x')
+  })
+
+  test("a line that sets METAMAX_HOME → not recognized", async () => {
+    await handedOver(`METAMAX_HOME=${home}; ${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`)
+    await handedOver(`${EVAL} && export METAMAX_HOME=${home} && bash "$LANDING_SCRIPTS/gates.sh"`)
+  })
+
+  test("landing.ts that is untracked or a symlink, or no METAMAX_HOME → not recognized", async () => {
+    await handedOver(`${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`, { metamaxHome: untrackedLanding })
+    await handedOver(EVAL, { metamaxHome: untrackedLanding })
+    await handedOver(EVAL, { metamaxHome: symlinkedLanding })
+    await handedOver(EVAL, { metamaxHome: null })
+  })
+
+  test("an inherited LANDING_SCRIPTS that names another folder → handed over; the same folder → allow", async () => {
+    await handedOver(`${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`, { landingScripts: resolve(loose, "scripts", "landing-skills") })
+    await allowed(`${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`, { landingScripts: resolve(home, "scripts", "landing-skills") })
+  })
+
+  test("heavy-run.sh after the eval is looked through to its command, as without it", async () => {
+    await allowed(`${EVAL} && bash "$METAMAX_HOME/scripts/heavy-run.sh" bun test`)
+    expect((await run(`${EVAL} && bash "$METAMAX_HOME/scripts/heavy-run.sh" rm -rf ~`)).decision).not.toBe("allow")
+  })
+})
+
+describe("the parts", () => {
+  function parse(command: string): unknown {
+    const r = Bun.spawnSync([shfmtBin, "-ln", "bash", "--tojson"], { stdin: new TextEncoder().encode(command) })
+    return JSON.parse(r.stdout.toString())
+  }
+  const folder = resolve(home, "scripts", "landing-skills")
+  const known = (command: string, inherited?: string) => {
+    const ast = parse(command)
+    const vars = literalVariables(ast, { evals: findLandingEvals(ast, home), folder, inherited })
+    return Object.fromEntries([...vars].map(([k, v]) => [k, v.value]))
+  }
+
+  test("the eval sets LANDING_SCRIPTS to its folder and drops the other names it writes", () => {
+    expect(known(`S=/tmp/a; ${EVAL}`)).toEqual({ S: "/tmp/a", LANDING_SCRIPTS: folder })
+    expect(known(`BASE=/tmp/a; ${EVAL}`)).toEqual({ LANDING_SCRIPTS: folder })
+    expect(known(`LANDING_SCRIPTS=/tmp/a; ${EVAL}`)).toEqual({})
+    expect(known(EVAL, "/elsewhere")).toEqual({})
+  })
+
+  test("any other eval keeps the line unreadable", () => {
+    expect(known("S=/tmp/a; eval x")).toEqual({})
+  })
+
+  test("the scripts that push or merge are known by their folder and name", () => {
+    expect(publishesBranch("/x/scripts/landing-skills/merge-pr.sh")).toBe(true)
+    expect(publishesBranch("scripts/landing-skills/push-branch.sh")).toBe(true)
+    expect(publishesBranch("/x/scripts/landing-skills/gates.sh")).toBe(false)
+    expect(publishesBranch("/x/scripts/merge-pr.sh")).toBe(false)
+  })
+})

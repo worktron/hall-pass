@@ -52,12 +52,22 @@ type Node = Record<string, unknown>
  * AST, `commands` its commands as extractCommandInfos returned them (in
  * source order), `text` the script itself.
  */
-export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string): Scope {
+export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
   return {
     places: placesOf(outer.places, ast, commands),
-    tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text),
-    metamaxHome: outer.metamaxHome !== null && !writesVariable("METAMAX_HOME", ast, text, outer.metamaxHome) ? outer.metamaxHome : null,
+    tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
+    metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
   }
+}
+
+/**
+ * The METAMAX_HOME a script reads: `outer` (the value it starts with) when
+ * nothing in it can change the variable, else null. `landingEvals` are
+ * metamax's landing evals on the line (metamax-landing.ts), which write only
+ * their own six names.
+ */
+export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, landingEvals?: ReadonlySet<object>): string | null {
+  return outer !== null && !writesVariable("METAMAX_HOME", ast, text, outer, landingEvals) ? outer : null
 }
 
 function placesOf(start: string[] | null, ast: unknown, commands: CommandInfo[]): string[] | null {
@@ -149,10 +159,10 @@ function leadsWithCd(ast: unknown): boolean {
  * with, when the hook knows it: an unquoted `$METAMAX_HOME/scripts/x.sh` then
  * runs a file rather than a command name that could split into `eval`.
  */
-function writesVariable(name: string, ast: unknown, text: string, inherited?: string): boolean {
+function writesVariable(name: string, ast: unknown, text: string, inherited?: string, landingEvals?: ReadonlySet<object>): boolean {
   const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
   if (spellsOtherwise(name, reads, ast)) return true
-  return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined)
+  return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
 }
 
 /**

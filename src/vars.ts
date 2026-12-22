@@ -36,6 +36,7 @@
  */
 
 import { BINARY, unquote } from "./parser.ts"
+import { LANDING_EVAL_WRITES } from "./metamax-landing.ts"
 
 export interface LiteralVar {
   /** The value the assignment gives the variable. */
@@ -94,13 +95,47 @@ export function resolveRead(part: Node, vars: LiteralVars): string | null {
   return typeof offset === "number" && offset > known.after ? known.value : null
 }
 
-export function literalVariables(ast: unknown): Map<string, LiteralVar> {
-  const vars = candidates(ast)
-  if (vars.size === 0) return vars
+/**
+ * metamax's landing evals on the line (metamax-landing.ts), when the hook
+ * knows where metamax lives and nothing on the line can change that.
+ */
+export interface LandingVars {
+  /** The landing eval CallExpr nodes (findLandingEvals). */
+  evals: ReadonlySet<object>
+  /** The folder the eval sets LANDING_SCRIPTS to: `<METAMAX_HOME>/scripts/landing-skills`. */
+  folder: string
+  /** The hook's own LANDING_SCRIPTS, which a read sees when the eval set nothing. */
+  inherited?: string
+}
 
-  const scan = scanWriters(ast, vars)
+const NO_EVALS: ReadonlySet<object> = new Set()
+
+/**
+ * A landing eval writes only its six names (LANDING_EVAL_WRITES), so it
+ * leaves the line's other variables readable, and LANDING_SCRIPTS reads as
+ * its folder after the first one. That read is trusted only when the hook's
+ * own LANDING_SCRIPTS is unset or the same folder: an eval that runs and
+ * sets nothing (landing.ts failing to load prints nothing) or never runs (a
+ * failed `cd` before it) leaves the inherited value, and an empty one turns
+ * `"$LANDING_SCRIPTS/x.sh"` into `/x.sh`, which does not exist.
+ */
+export function literalVariables(ast: unknown, landing?: LandingVars): Map<string, LiteralVar> {
+  const vars = candidates(ast)
+  const evals = landing?.evals ?? NO_EVALS
+  if (vars.size === 0 && evals.size === 0) return vars
+
+  const scan = scanWriters(ast, vars, evals)
   if (scan.unbounded) return new Map()
   for (const name of vars.keys()) if (dropped(scan, name)) vars.delete(name)
+
+  if (landing && scan.landingEnds.length > 0) {
+    const { folder, inherited } = landing
+    const only = scan.assigns.get("LANDING_SCRIPTS") === undefined && !scan.doubted.has("LANDING_SCRIPTS") &&
+      !scan.writerText.some((text) => text.includes("LANDING_SCRIPTS"))
+    if (only && (!inherited || inherited === folder) && folder.startsWith("/") && !/[\s\\~*?[]/.test(folder)) {
+      vars.set("LANDING_SCRIPTS", { value: folder, after: Math.min(...scan.landingEnds) })
+    }
+  }
   return vars
 }
 
@@ -154,7 +189,8 @@ function leadingAssignments(stmt: Node): { stmts: Node[]; whole: boolean } {
 
 /** True when the scan shows a way the variable can be written other than its one assignment. */
 function dropped(scan: WriterScan, name: string, inherited = false): boolean {
-  return scan.assigns.get(name) !== (inherited ? undefined : 1) || scan.doubted.has(name) || scan.writerText.some((text) => text.includes(name))
+  return scan.assigns.get(name) !== (inherited ? undefined : 1) || scan.doubted.has(name) || scan.writerText.some((text) => text.includes(name)) ||
+    (scan.landingEnds.length > 0 && LANDING_EVAL_WRITES.has(name))
 }
 
 /**
@@ -166,13 +202,13 @@ function dropped(scan: WriterScan, name: string, inherited = false): boolean {
  * that would split or glob unquoted is not known, and an inherited variable
  * the script assigns or writes anywhere makes the answer true.
  */
-export function writesUnnamed(ast: unknown, inherited: ReadonlyMap<string, string> = new Map()): boolean {
+export function writesUnnamed(ast: unknown, inherited: ReadonlyMap<string, string> = new Map(), landingEvals: ReadonlySet<object> = NO_EVALS): boolean {
   const known = candidates(ast)
   for (const [name, value] of inherited) {
     if (known.has(name) || !value.startsWith("/") || /[\s\\~*?[]/.test(value)) continue
     known.set(name, { value, after: -1, inherited: true })
   }
-  return scanWriters(ast, known).unbounded
+  return scanWriters(ast, known, landingEvals).unbounded
 }
 
 interface WriterScan {
@@ -184,15 +220,19 @@ interface WriterScan {
   writerText: string[]
   /** The script can write a variable its text does not name. */
   unbounded: boolean
+  /** Where each of metamax's landing evals ends (metamax-landing.ts): writers of LANDING_EVAL_WRITES only. */
+  landingEnds: number[]
 }
 
 /**
  * `known` are the variables a command word may read and still be judged a
  * path (`$S/loop.sh`); the scan counts on each one it uses, and is unbounded
- * when that variable turns out not to be known after all.
+ * when that variable turns out not to be known after all. A landing eval
+ * (one of `landingEvals`) writes only LANDING_EVAL_WRITES, provided the
+ * script never writes the METAMAX_HOME it reads.
  */
-export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast)): WriterScan {
-  const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false }
+export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), landingEvals: ReadonlySet<object> = NO_EVALS): WriterScan {
+  const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false, landingEnds: [] }
   const reliedOn = new Set<string>()
   const isPath = (word: Node) => pathWord(word, known, reliedOn)
 
@@ -223,6 +263,10 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast)):
 
     switch (n.Type) {
       case "CallExpr": {
+        if (landingEvals.has(n)) {
+          scan.landingEnds.push(Number((n.End as Node | undefined)?.Offset ?? Number.MAX_SAFE_INTEGER))
+          break
+        }
         for (const assign of (n.Assigns as Node[] | undefined) ?? []) countAssign(assign)
         const name = commandName(n, isPath)
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
@@ -296,6 +340,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast)):
   walk(ast)
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
+  if (scan.landingEnds.length > 0 && dropped(scan, "METAMAX_HOME", true)) scan.unbounded = true
   return scan
 }
 

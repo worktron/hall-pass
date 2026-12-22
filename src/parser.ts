@@ -91,6 +91,12 @@ export interface CommandInfo {
    * arrives on stdin, from `python3 report.py`, where stdin is only data.
    */
   stdinFromPipe?: boolean
+  /**
+   * True for metamax's landing eval (metamax-landing.ts), which the line
+   * found it to be: its argument renders as `$(...)`, so the eval rule
+   * cannot tell it apart by its words.
+   */
+  landingEval?: true
 }
 
 export interface RedirectInfo {
@@ -125,7 +131,7 @@ export function extractCommands(node: unknown): string[] {
  * name and arguments, so every rule judges `f=/x; sed -i … $f` as it judges
  * `sed -i … /x`, and `$PSQL …` as the psql it runs.
  */
-export function extractCommandInfos(node: unknown, vars?: LiteralVars): CommandInfo[] {
+export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEvals?: ReadonlySet<object>): CommandInfo[] {
   if (!node || typeof node !== "object") return []
 
   const n = node as Record<string, unknown>
@@ -136,13 +142,13 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars): CommandI
   // can be attached; walking them independently would lose the association.
   if (Array.isArray(n.Redirs) && n.Cmd) {
     const stdin = extractHeredocText(n.Redirs as Array<Record<string, unknown>>)
-    const inner = extractCommandInfos(n.Cmd, vars)
+    const inner = extractCommandInfos(n.Cmd, vars, landingEvals)
     // Leftmost command owns the redirect: in `psql <<EOF | head`, the
     // heredoc feeds psql, not head.
     if (stdin !== null && inner.length > 0) inner[0]!.stdin = stdin
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
-    for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars))
+    for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
     return commands
   }
 
@@ -150,8 +156,8 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars): CommandI
   // from the left. Pipes nest left-associatively, so `a | b | c` is
   // BinaryCmd(a|b, c) and each level marks its own right-hand command.
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
-    const left = extractCommandInfos(n.X, vars)
-    const right = extractCommandInfos(n.Y, vars)
+    const left = extractCommandInfos(n.X, vars, landingEvals)
+    const right = extractCommandInfos(n.Y, vars, landingEvals)
     if (right.length > 0) right[0]!.stdinFromPipe = true
     return [...left, ...right]
   }
@@ -168,6 +174,7 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars): CommandI
         args: [name, ...args.slice(1)],
         ...(args[0] !== name && { path: args[0] }),
         assigns: extractAssigns(n),
+        ...(landingEvals?.has(n) && { landingEval: true as const }),
       })
     }
   }
@@ -176,10 +183,10 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars): CommandI
   for (const value of Object.values(n)) {
     if (Array.isArray(value)) {
       for (const item of value) {
-        commands.push(...extractCommandInfos(item, vars))
+        commands.push(...extractCommandInfos(item, vars, landingEvals))
       }
     } else if (typeof value === "object" && value !== null) {
-      commands.push(...extractCommandInfos(value, vars))
+      commands.push(...extractCommandInfos(value, vars, landingEvals))
     }
   }
 

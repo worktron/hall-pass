@@ -172,7 +172,7 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
 export async function makeDecideReplay(options: { debug?: DebugFn } = {}): Promise<ReplayFn> {
   const config = await loadConfig()
   const shfmtBin = findShfmt()
-  const deps = { config, shfmtBin, debug: options.debug ?? (() => {}), audit: { log() {}, event() {} }, metamaxHome: process.env.METAMAX_HOME }
+  const deps = { config, shfmtBin, debug: options.debug ?? (() => {}), audit: { log() {}, event() {} }, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS }
 
   return async (tool, input, mode) => {
     let toolInput: Record<string, unknown>

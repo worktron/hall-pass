@@ -90,6 +90,7 @@ const decision = await decide(toolName, toolInput, {
   mode: ctx.mode,
   cwd,
   metamaxHome: process.env.METAMAX_HOME,
+  landingScripts: process.env.LANDING_SCRIPTS,
 })
 
 const output = codexOutput(event, decision, config)
