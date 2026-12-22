@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { createAudit, findDecision, pruneAuditArchives, readAuditLog, AUDIT_MAX_BYTES } from "./audit.ts"
-import { readdirSync, writeFileSync } from "fs"
+import { mkdirSync, readdirSync, writeFileSync } from "fs"
 import type { HallPassConfig } from "./config.ts"
 import { resolve } from "path"
 import { mkdtemp, rm } from "fs/promises"
@@ -234,6 +234,36 @@ describe("audit", () => {
 
     expect(result).toEqual({ deleted: [...old].sort(), failed: [] })
     expect(readdirSync(tmpDir).sort()).toEqual([...recent, ...others].sort())
+  })
+
+  test("an archive that cannot be deleted is written to the diag log and the rest still go", async () => {
+    const auditPath = resolve(tmpDir, "audit.jsonl")
+    const now = Date.now()
+    // A non-empty directory under an archive's name: unlink fails with
+    // something other than "already gone".
+    const stuck = archiveName(now, 90)
+    mkdirSync(resolve(tmpDir, stuck))
+    writeFileSync(resolve(tmpDir, stuck, "inside"), "x\n")
+    const old = archiveName(now, 61)
+    writeFileSync(resolve(tmpDir, old), "old\n")
+    writeFileSync(auditPath, "x".repeat(AUDIT_MAX_BYTES + 1024) + "\n")
+
+    const diag: string[] = []
+    createAudit(makeConfig(true, auditPath, 60), {}, (msg) => diag.push(msg)).log({
+      tool: "Bash",
+      input: "echo fresh",
+      decision: "allow",
+      reason: "safelist",
+      layer: "safelist",
+    })
+
+    expect(readdirSync(tmpDir)).not.toContain(old)
+    expect(readdirSync(tmpDir)).toContain(stuck)
+    expect(diag[0]).toBe(`deleted archive ${old}: older than keep_days 60`)
+    expect(diag[1]).toStartWith(`could not delete archive ${stuck}: `)
+    expect(diag.length).toBe(2)
+    // The entry is still written: a failed deletion never blocks the hook.
+    expect(JSON.parse((await Bun.file(auditPath).text()).trim()).input).toBe("echo fresh")
   })
 
   test("keep_days 0 deletes nothing", () => {
