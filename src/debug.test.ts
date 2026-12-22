@@ -7,7 +7,7 @@ function makeConfig(debugEnabled: boolean): HallPassConfig {
     commands: { safe: [], db_clients: [], safe_scripts: [] },
     git: { protected_branches: [], safe_subcommands: [] },
     paths: { protected: [], read_only: [], no_delete: [] },
-    audit: { enabled: false, path: "/tmp/audit.jsonl" },
+    audit: { enabled: false, path: "/tmp/audit.jsonl", keep_days: 60 },
     debug: { enabled: debugEnabled },
     classifier: { defer: true },
     codex: { deny_hard_stops: true },

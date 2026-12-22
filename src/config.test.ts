@@ -193,6 +193,49 @@ enabled = true
     }
   });
 
+  test("audit.keep_days defaults to 60 and the global config sets it", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "nonexistent.toml");
+    expect((await loadConfig()).audit.keep_days).toBe(60);
+
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 30\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).audit.keep_days).toBe(30);
+
+    await writeFile(configPath, `[audit]\nkeep_days = 0\n`);
+    expect((await loadConfig()).audit.keep_days).toBe(0);
+  });
+
+  test("audit.keep_days that is not a whole number of days is ignored", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    process.env.HALL_PASS_CONFIG = configPath;
+    for (const value of ["-5", "2.5", '"30"', "true"]) {
+      await writeFile(configPath, `[audit]\nkeep_days = ${value}\n`);
+      expect((await loadConfig()).audit.keep_days).toBe(60);
+    }
+  });
+
+  test("a repository's .hall-pass cannot set audit.keep_days", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 90\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+
+    const repo = resolve(tmpDir, "repo");
+    await mkdir(resolve(repo, ".git"), { recursive: true });
+    await writeFile(resolve(repo, ".hall-pass"), `[audit]\nkeep_days = 1\n\n[commands]\nsafe = ["terraform"]\n`);
+
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(repo);
+      const config = await loadConfig();
+      expect(config.audit.keep_days).toBe(90);
+      // The rest of the repository's file still applies.
+      expect(config.commands.safe).toContain("terraform");
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
   test("[op] readable_references merges from the global config, keeping only references", async () => {
     const configPath = resolve(tmpDir, "config.toml");
     await writeFile(

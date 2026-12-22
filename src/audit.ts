@@ -12,12 +12,15 @@
  * Writes are synchronous: the hook process calls process.exit() right after
  * emitting its decision, which would kill an in-flight async write.
  *
- * Past ~5MB the live log rotates to `<path>.<timestamp>` — archives are
- * never deleted, and readAuditLog() reads archives + live as one corpus.
+ * Past ~5MB the live log rotates to `<path>.<timestamp>`, and readAuditLog()
+ * reads archives + live as one corpus. Each rotation also deletes archives
+ * dated more than `audit.keep_days` back (pruneAuditArchives); the live log
+ * is never deleted.
  */
 
 import type { HallPassConfig } from "./config.ts"
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from "fs"
+import { createDiag, type DiagFn } from "./diag.ts"
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "fs"
 import { basename, dirname, resolve } from "path"
 
 export const AUDIT_MAX_BYTES = 5_000_000
@@ -96,6 +99,59 @@ export function auditArchives(path: string): string[] {
   }
 }
 
+/** The rotation stamp after `<basename>.`: an ISO time with `:` and `.` as `-`. */
+const ARCHIVE_STAMP = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/
+
+/** When an archive was rotated, read from its name; null for any other file. */
+export function archiveRotatedAt(path: string, file: string): number | null {
+  const prefix = `${basename(path)}.`
+  if (!file.startsWith(prefix)) return null
+  const m = file.slice(prefix.length).match(ARCHIVE_STAMP)
+  if (!m) return null
+  const t = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`)
+  return Number.isNaN(t) ? null : t
+}
+
+export interface PruneResult {
+  /** Archives deleted, by file name. */
+  deleted: string[]
+  /** Archives that were due but could not be deleted, other than ones already gone. */
+  failed: { file: string; error: string }[]
+}
+
+/**
+ * Delete the rotated archives beside `path` whose rotation stamp is more
+ * than `keepDays` days before `now`. Only names that are exactly
+ * `<basename>.<stamp>` qualify, so the live log, the config and any other
+ * file in the folder are never touched. keepDays 0 keeps everything. An
+ * archive another process deleted first is skipped; any other failure is
+ * returned, never thrown.
+ */
+export function pruneAuditArchives(path: string, keepDays: number, now: number = Date.now()): PruneResult {
+  const result: PruneResult = { deleted: [], failed: [] }
+  if (!(keepDays > 0)) return result
+  const cutoff = now - keepDays * 86_400_000
+  const dir = dirname(path)
+  let files: string[]
+  try {
+    files = readdirSync(dir)
+  } catch {
+    return result
+  }
+  for (const file of files.sort()) {
+    const rotatedAt = archiveRotatedAt(path, file)
+    if (rotatedAt === null || rotatedAt >= cutoff) continue
+    try {
+      unlinkSync(resolve(dir, file))
+      result.deleted.push(file)
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue
+      result.failed.push({ file, error: String(err) })
+    }
+  }
+  return result
+}
+
 export interface FoundDecision {
   decision: string
   layer: string | null
@@ -137,7 +193,7 @@ export function findDecision(path: string, toolUseId: string): FoundDecision | n
   return null
 }
 
-export function createAudit(config: HallPassConfig, ctx: AuditContext = {}): AuditLogger {
+export function createAudit(config: HallPassConfig, ctx: AuditContext = {}, diag: DiagFn = createDiag("[audit]")): AuditLogger {
   if (!config.audit.enabled) {
     return { log() {}, event() {} }
   }
@@ -157,6 +213,13 @@ export function createAudit(config: HallPassConfig, ctx: AuditContext = {}): Aud
           if (statSync(config.audit.path).size > AUDIT_MAX_BYTES) {
             const stamp = new Date().toISOString().replace(/[:.]/g, "-")
             renameSync(config.audit.path, `${config.audit.path}.${stamp}`)
+            // Keep the folder from growing without bound: archives past
+            // keep_days go. Each deletion and failure goes to the diag log.
+            const pruned = pruneAuditArchives(config.audit.path, config.audit.keep_days)
+            if (pruned.deleted.length || pruned.failed.length) {
+              for (const file of pruned.deleted) diag(`deleted archive ${file}: older than keep_days ${config.audit.keep_days}`)
+              for (const f of pruned.failed) diag(`could not delete archive ${f.file}: ${f.error}`)
+            }
           }
         } catch {}
       }

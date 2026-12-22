@@ -1,17 +1,17 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test"
-import { createAudit, findDecision, readAuditLog, AUDIT_MAX_BYTES } from "./audit.ts"
+import { createAudit, findDecision, pruneAuditArchives, readAuditLog, AUDIT_MAX_BYTES } from "./audit.ts"
 import { readdirSync, writeFileSync } from "fs"
 import type { HallPassConfig } from "./config.ts"
 import { resolve } from "path"
 import { mkdtemp, rm } from "fs/promises"
 import { tmpdir } from "os"
 
-function makeConfig(enabled: boolean, path: string): HallPassConfig {
+function makeConfig(enabled: boolean, path: string, keep_days = 60): HallPassConfig {
   return {
     commands: { safe: [], db_clients: [], safe_scripts: [] },
     git: { protected_branches: [], safe_subcommands: [] },
     paths: { protected: [], read_only: [], no_delete: [] },
-    audit: { enabled, path },
+    audit: { enabled, path, keep_days },
     debug: { enabled: false },
     classifier: { defer: true },
     codex: { deny_hard_stops: true },
@@ -208,6 +208,68 @@ describe("audit", () => {
     expect(JSON.parse(live[0]!).input).toBe("echo fresh")
     const archived = await Bun.file(resolve(tmpDir, archives[0]!)).text()
     expect(archived.startsWith(oldLine)).toBe(true)
+  })
+
+  /** An archive name for a rotation `daysAgo` days before `now`. */
+  const archiveName = (now: number, daysAgo: number) =>
+    `audit.jsonl.${new Date(now - daysAgo * 86_400_000).toISOString().replace(/[:.]/g, "-")}`
+
+  test("pruning deletes archives older than keep_days and keeps newer ones, the live log and other files", () => {
+    const auditPath = resolve(tmpDir, "audit.jsonl")
+    const now = Date.parse("2026-12-22T12:00:00.000Z")
+    const old = [archiveName(now, 90), archiveName(now, 61)]
+    const recent = [archiveName(now, 59), archiveName(now, 1)]
+    const others = [
+      "audit.jsonl",
+      "audit.jsonl.bak",
+      "config.toml",
+      // A lookalike: an old stamp behind a name that only matches if the
+      // log's own name were read as a pattern ("." as any character).
+      `auditXjsonl.${archiveName(now, 90).slice("audit.jsonl.".length)}`,
+      `audit.jsonl.${archiveName(now, 90).slice("audit.jsonl.".length)}.gz`,
+    ]
+    for (const f of [...old, ...recent, ...others]) writeFileSync(resolve(tmpDir, f), "x\n")
+
+    const result = pruneAuditArchives(auditPath, 60, now)
+
+    expect(result).toEqual({ deleted: [...old].sort(), failed: [] })
+    expect(readdirSync(tmpDir).sort()).toEqual([...recent, ...others].sort())
+  })
+
+  test("keep_days 0 deletes nothing", () => {
+    const auditPath = resolve(tmpDir, "audit.jsonl")
+    const now = Date.parse("2026-12-22T12:00:00.000Z")
+    writeFileSync(resolve(tmpDir, archiveName(now, 400)), "x\n")
+    expect(pruneAuditArchives(auditPath, 0, now)).toEqual({ deleted: [], failed: [] })
+    expect(readdirSync(tmpDir)).toEqual([archiveName(now, 400)])
+  })
+
+  test("rotation deletes archives past keep_days and keeps the rest", async () => {
+    const auditPath = resolve(tmpDir, "audit.jsonl")
+    const now = Date.now()
+    const old = archiveName(now, 61)
+    const recent = archiveName(now, 59)
+    writeFileSync(resolve(tmpDir, old), "old\n")
+    writeFileSync(resolve(tmpDir, recent), "recent\n")
+    writeFileSync(auditPath, "x".repeat(AUDIT_MAX_BYTES + 1024) + "\n")
+
+    const diag: string[] = []
+    createAudit(makeConfig(true, auditPath, 60), {}, (msg) => diag.push(msg)).log({
+      tool: "Bash",
+      input: "echo fresh",
+      decision: "allow",
+      reason: "safelist",
+      layer: "safelist",
+    })
+
+    const files = readdirSync(tmpDir)
+    expect(files).not.toContain(old)
+    expect(files).toContain(recent)
+    expect(files).toContain("audit.jsonl")
+    // The archive this rotation made is new, so it stays.
+    expect(files.filter((f) => f.startsWith("audit.jsonl.")).length).toBe(2)
+    expect(JSON.parse((await Bun.file(auditPath).text()).trim()).input).toBe("echo fresh")
+    expect(diag).toEqual([`deleted archive ${old}: older than keep_days 60`])
   })
 
   test("readAuditLog merges archives (oldest first) with the live log", async () => {

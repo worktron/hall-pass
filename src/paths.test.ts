@@ -16,7 +16,7 @@ function makeConfig(overrides: Partial<HallPassConfig["paths"]> = {}): HallPassC
       no_delete: overrides.no_delete ?? [],
       exempt_tracked_source_code: overrides.exempt_tracked_source_code,
     },
-    audit: { enabled: false, path: "/tmp/audit.jsonl" },
+    audit: { enabled: false, path: "/tmp/audit.jsonl", keep_days: 60 },
     debug: { enabled: false },
     classifier: { defer: true },
     codex: { deny_hard_stops: true },
