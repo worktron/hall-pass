@@ -8,6 +8,7 @@ import {
   initConfig,
 } from "./config.ts";
 import { homedir } from "os";
+import { chmodSync } from "fs";
 import { resolve } from "path";
 import { mkdtemp, mkdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
@@ -220,6 +221,18 @@ enabled = true
     await writeFile(configPath, `[audit]\nkeep_days = 365\n[broken\n`);
     process.env.HALL_PASS_CONFIG = configPath;
     expect((await loadConfig()).audit.keep_days).toBe(0);
+  });
+
+  test("a global config that exists but cannot be read keeps every archive", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 365\n`);
+    chmodSync(configPath, 0o000);
+    process.env.HALL_PASS_CONFIG = configPath;
+    try {
+      expect((await loadConfig()).audit.keep_days).toBe(0);
+    } finally {
+      chmodSync(configPath, 0o600);
+    }
   });
 
   test("a log a repository's .hall-pass moves is never pruned", async () => {
