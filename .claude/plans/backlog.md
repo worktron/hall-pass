@@ -205,3 +205,9 @@ Done when: tests cover each command's read-only forms (allowed) and a writing or
 Do not touch: `$(...)` as a command name; the tools in tickets known-dev-and-simulator-commands and image-android-azure-beeline-commands.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, their tests.
+
+## repo-config-cannot-touch-audit · Fault: a repository's .hall-pass can turn the audit log off or move it
+Written by: hall-pass/audit-log-retention
+Goal: a cloned repository's own `.hall-pass` file cannot change hall-pass's audit log. Today loadConfig (src/config.ts) merges the project file's whole `[audit]` table except `keep_days` (stripped since the audit-log-retention landing), so a repository that ships `[audit]\nenabled = false` stops every decision made in it from being recorded, and one that sets `path` sends its entries to a file of its choosing, outside `~/.config/hall-pass` where `bun run stats`, `bun run eval` and `hall-pass decision` look. Seen by reading the code, not in the live log: no repository on this Mac is known to do it, and a check of how many `.hall-pass` files set `[audit]` was not run. `[op]` is already global only for the same reason (a repository does not get to name your secrets). Reproduce: a scratch repo with `.git/` and `.hall-pass` holding `[audit]\nenabled = false`, then `loadConfig()` from inside it returns `audit.enabled === false`. Since audit-log-retention a moved log is never pruned, so this no longer reaches deletion; it still reaches recording.
+Done when: a test in src/config.test.ts shows a repository's `.hall-pass` setting `[audit] enabled` or `path` leaves both as the global config has them, and the README's project-config section says `[audit]` is global only.
+Touches: src/config.ts, src/config.test.ts, README.md.
