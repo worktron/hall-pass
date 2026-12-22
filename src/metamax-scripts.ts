@@ -1,5 +1,6 @@
 /**
- * metamax's landing line, read as what it is.
+ * What hall-pass knows of metamax's own scripts: its landing line, the
+ * scripts that publish, and the ones that run their arguments as a command.
  *
  * metamax's /land, /stage and /receive skills begin each shell call with
  *
@@ -51,6 +52,20 @@ const PUBLISHING_SCRIPTS: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * metamax's scripts that run their arguments as a command: `heavy-run.sh
+ * <command…>` (looked through in wrappers.ts when recognized),
+ * `gate-slot.sh <command…>` and `no-screen.sh '<command>'`. That such a
+ * file is tracked says nothing about what it will run, so the tracked-script
+ * rule never allows one, in any repository.
+ */
+const ARGUMENT_RUNNERS: ReadonlySet<string> = new Set(["heavy-run.sh", "gate-slot.sh", "no-screen.sh"])
+
+/** True when `path`, a file a shell runs, is one of metamax's scripts that run their arguments, by its file name. */
+export function runsItsArguments(path: string): boolean {
+  return ARGUMENT_RUNNERS.has(path.split("/").pop() ?? "")
+}
+
+/**
  * True when `path`, a file a shell or bun runs, is one of those scripts.
  * Judged by the file's name, so no spelling of its folder (`./`, `//`, a
  * `cd` into it, a symlinked folder) gets one through; another repository's
@@ -60,23 +75,35 @@ export function isPublishingScript(path: string): boolean {
   return PUBLISHING_SCRIPTS.has(path.split("/").pop() ?? "")
 }
 
+/** Builtins that change which program a name runs: `hash -p /x bun`, an alias, a builtin switched off. */
+const NAME_CHANGERS = new Set(["hash", "alias", "enable"])
+
 /**
- * The landing evals in a script: the CallExpr nodes that are exactly
+ * The landing evals in a script (`text`, parsed as `ast`): the CallExpr
+ * nodes that are exactly
  * `eval "$(bun "$METAMAX_HOME/scripts/landing-skills/landing.ts" [--land])"`,
- * found anywhere in the AST. Empty without a METAMAX_HOME, or when landing.ts
- * there is not the file metamax's repository tracks.
+ * found anywhere in the AST. Empty without a METAMAX_HOME, when landing.ts
+ * there is not the file metamax's repository tracks, or when the script can
+ * change what `bun` or `eval` runs: it defines a function, mentions PATH,
+ * or runs hash, alias or enable.
  */
-export function findLandingEvals(ast: unknown, metamaxHome: string | null): ReadonlySet<object> {
+export function findLandingEvals(ast: unknown, metamaxHome: string | null, text: string): ReadonlySet<object> {
   const found = new Set<object>()
   if (!metamaxHome) return found
+  let renames = /PATH/.test(text)
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) return node.forEach(walk)
     if (!node || typeof node !== "object") return
-    if (isLandingEvalShape(node as Node)) found.add(node)
-    for (const value of Object.values(node)) if (value && typeof value === "object") walk(value)
+    const n = node as Node
+    if (n.Type === "FuncDecl") renames = true
+    if (n.Type === "CallExpr") {
+      if (NAME_CHANGERS.has(commandWord(n))) renames = true
+      if (isLandingEvalShape(n)) found.add(node)
+    }
+    for (const value of Object.values(n)) if (value && typeof value === "object") walk(value)
   }
   walk(ast)
-  if (found.size > 0 && !isTrackedLandingScript(metamaxHome)) found.clear()
+  if (renames || (found.size > 0 && !isTrackedLandingScript(metamaxHome))) found.clear()
   return found
 }
 
@@ -117,6 +144,16 @@ function isLandingScriptWord(word: Node): boolean {
   const [read, rest] = parts as [Node, Node]
   return isPlainRead(read) && (read.Param as Node | undefined)?.Value === "METAMAX_HOME" &&
     rest.Type === "Lit" && rest.Value === `/${LANDING_FOLDER}/landing.ts`
+}
+
+/** The literal command a CallExpr runs, looking past `command` and `builtin`; "" when it is not literal. */
+function commandWord(call: Node): string {
+  for (const word of (call.Args as Node[] | undefined) ?? []) {
+    const part = only(word.Parts)
+    const text = part?.Type === "Lit" ? String(part.Value) : ""
+    if (text !== "command" && text !== "builtin") return text
+  }
+  return ""
 }
 
 function isLit(word: Node, text: string): boolean {

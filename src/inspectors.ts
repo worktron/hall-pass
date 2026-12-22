@@ -329,7 +329,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     const args = cmdInfo.args
     if (args.length === 1) return allow("eval: no args")
     // metamax's landing eval runs the assignments its tracked landing.ts
-    // prints, as recognized on the line (metamax-landing.ts).
+    // prints, as recognized on the line (metamax-scripts.ts).
     if (cmdInfo.landingEval) return allow("eval: metamax landing variables")
     // eval concatenates all args and re-parses — parse with shfmt
     const script = args.slice(1).join(" ")

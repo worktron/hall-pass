@@ -21,7 +21,7 @@ import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResu
 import { PIPE_SHELLS } from "./safelist.ts"
 import { literalVariables } from "./vars.ts"
 import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
-import { findLandingEvals, LANDING_FOLDER } from "./metamax-landing.ts"
+import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { detectExfilDomain } from "./network.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
@@ -64,7 +64,7 @@ export interface DecideDeps {
    * Where metamax lives, the hook's own METAMAX_HOME; with it, metamax's
    * heavy-run script is looked through (wrappers.ts), its scripts are judged
    * as the tracked files they are (evaluate.ts repositoryScript), and its
-   * landing eval is read (metamax-landing.ts).
+   * landing eval is read (metamax-scripts.ts).
    */
   metamaxHome?: string
   /** The hook's own LANDING_SCRIPTS, normally unset: what `$LANDING_SCRIPTS` holds when the landing eval set nothing (vars.ts). */
@@ -253,10 +253,10 @@ export async function decide(
   // path everywhere below (vars.ts): `f=/x && sed -i … $f` is `sed -i … /x`.
   // metamax's landing eval sets six variables and nothing else, so it leaves
   // the line's other variables readable and gives LANDING_SCRIPTS its
-  // folder (metamax-landing.ts), as long as the line cannot change
+  // folder (metamax-scripts.ts), as long as the line cannot change
   // METAMAX_HOME.
   const root = rootScope(deps.cwd, deps.metamaxHome)
-  let landingEvals = findLandingEvals(ast, root.metamaxHome)
+  let landingEvals = findLandingEvals(ast, root.metamaxHome, command)
   const metamaxHome = metamaxHomeOf(root.metamaxHome, ast, command, landingEvals)
   if (!metamaxHome) landingEvals = new Set()
   const known = literalVariables(ast, metamaxHome ? { evals: landingEvals, folder: `${metamaxHome}/${LANDING_FOLDER}`, inherited: deps.landingScripts } : undefined)
@@ -268,7 +268,7 @@ export async function decide(
   // `E=.env; echo x > $E` stops like `echo x > .env`. A value nobody can read
   // where a protected check looks is a judgment call, held here until every
   // command has had its chance at a hard stop.
-  const values = possibleValues(ast)
+  const values = possibleValues(ast, {}, landingEvals)
   let unreadable: { reason: string; message: string } | null = null
 
   const redirects = extractRedirects(ast, known)

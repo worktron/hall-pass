@@ -27,7 +27,7 @@ import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths } from "./paths.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, type Scope } from "./places.ts"
-import { isPublishingScript } from "./metamax-landing.ts"
+import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
 
 export type EvalResult =
@@ -190,10 +190,10 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // 4b. metamax's scripts that push, merge or open a pull request wait for
   //     the user's yes, so bun, safe for any other file, does not run one
-  //     unasked (`bun "$LANDING_SCRIPTS/open-pr.ts" …`, metamax-landing.ts).
+  //     unasked (`bun "$LANDING_SCRIPTS/open-pr.ts" …`, metamax-scripts.ts).
   if (name === "bun") {
-    const file = cmdInfo.args.slice(1).find((arg, i, rest) => !arg.startsWith("-") && !(arg === "run" && i === 0 && rest.length > 1))
-    if (file !== undefined && isPublishingScript(file)) {
+    const file = cmdInfo.args.slice(1).find(isPublishingScript)
+    if (file !== undefined) {
       return { decision: "prompt", reason: `bun: publishing script ${file}`, message: `"${file.split("/").pop()}" pushes, merges or opens a pull request, which waits for the user's yes` }
     }
   }
@@ -318,11 +318,12 @@ function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | 
   if (run === "unclear" || !("file" in run) || !run.file) return null
   const home = ctx.scope.metamaxHome
   const script = home ? run.file.replace(/^\$(?:METAMAX_HOME(?!\w)|\{METAMAX_HOME\})(?=\/)/, () => home) : run.file
-  // metamax's heavy-run script runs its arguments as a command. Recognized,
-  // it was unwrapped in step 1 and its command judged; one that reaches here
-  // was not recognized (METAMAX_HOME unknown, or the line may change it), so
-  // tracking says nothing about what it will run.
-  if (script.split("/").pop() === "heavy-run.sh") return null
+  // metamax's heavy-run, gate-slot and no-screen scripts run their arguments
+  // as a command, so tracking says nothing about what they will run. A
+  // recognized heavy-run.sh was unwrapped in step 1 and its command judged;
+  // one that reaches here was not recognized (METAMAX_HOME unknown, or the
+  // line may change it).
+  if (runsItsArguments(script)) return null
   if (UNRESOLVABLE_PATH.test(script) || climbsOut(script)) return null
   if (script.startsWith("~") || script.startsWith(":")) return null   // not a plain path, or pathspec magic
   if (isPublishingScript(script)) return null

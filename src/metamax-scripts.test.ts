@@ -5,7 +5,7 @@ import { tmpdir } from "os"
 import { decide, reasonOf, type HookDecision } from "./decide.ts"
 import { loadConfig, type HallPassConfig } from "./config.ts"
 import { literalVariables } from "./vars.ts"
-import { findLandingEvals, isPublishingScript } from "./metamax-landing.ts"
+import { findLandingEvals, isPublishingScript } from "./metamax-scripts.ts"
 
 /**
  * metamax's own scripts, run from another project's thread: the review
@@ -39,7 +39,7 @@ const LANDING = [
 /** A stand-in for metamax's checkout: its scripts, the landing ones, and heavy-run.sh, all tracked. */
 function metamaxRepository(dir: string): void {
   mkdirSync(resolve(dir, "scripts", "landing-skills"), { recursive: true })
-  for (const name of ["review-branch.sh", "verify-branch.sh", "heavy-run.sh", "land-main.sh", "land-slot.sh", "release.sh"]) writeFileSync(resolve(dir, "scripts", name), "#!/bin/bash\n")
+  for (const name of ["review-branch.sh", "verify-branch.sh", "heavy-run.sh", "gate-slot.sh", "no-screen.sh", "land-main.sh", "land-slot.sh", "release.sh"]) writeFileSync(resolve(dir, "scripts", name), "#!/bin/bash\n")
   for (const name of LANDING) writeFileSync(resolve(dir, "scripts", "landing-skills", name), "#!/bin/bash\n")
   git(dir, "init", "-q")
   git(dir, "add", "scripts")
@@ -49,7 +49,7 @@ function metamaxRepository(dir: string): void {
 // metamax, another project the thread works in, a copy of metamax's layout
 // that no repository tracks, a metamax whose landing.ts is untracked, and
 // one whose landing.ts is a symlink to the untracked copy.
-const root = realpathSync(mkdtempSync(resolve(tmpdir(), "hall-pass-metamax-landing-")))
+const root = realpathSync(mkdtempSync(resolve(tmpdir(), "hall-pass-metamax-scripts-")))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 const home = resolve(root, "metamax")
 const project = resolve(root, "project")
@@ -165,7 +165,40 @@ describe("metamax's landing eval", () => {
     await handedOver(`${EVAL} && bun "$LANDING_SCRIPTS/open-pr.ts" "$BASE" "title" /tmp/pr-body.md`)
     await handedOver('bun "$METAMAX_HOME/scripts/landing-skills/open-pr.ts" main title /tmp/body.md')
     await handedOver('bun run "$METAMAX_HOME/scripts/landing-skills/open-pr.ts" main title /tmp/body.md')
+    await handedOver(`${EVAL} && bun --cwd /tmp "$LANDING_SCRIPTS/open-pr.ts" "$BASE" title /tmp/body.md`)
+    await handedOver(`${EVAL} && bun --silent run "$LANDING_SCRIPTS/open-pr.ts" "$BASE" title /tmp/body.md`)
+    await handedOver(`${EVAL} && bun run --cwd /tmp "$LANDING_SCRIPTS/open-pr.ts" "$BASE" title /tmp/body.md`)
     await allowed(`${EVAL} && bun "$LANDING_SCRIPTS/may-merge.ts"`)
+  })
+
+  test("metamax's scripts that run their arguments as a command → handed over, however they are reached", async () => {
+    for (const name of ["gate-slot.sh", "no-screen.sh"]) {
+      await handedOver(`bash "$METAMAX_HOME/scripts/${name}" rm -rf ~/Workspace/x`)
+      await handedOver(`bash ${home}/scripts/${name} git push origin main`)
+      await handedOver(`bash scripts/${name} echo hi`, { cwd: home })
+    }
+  })
+
+  test("the names it writes are values the line cannot pin down: an earlier BASE does not stand for the pushed branch", async () => {
+    // This checkout has an origin, so the push rule reads its target.
+    const checkout = resolve(import.meta.dir, "..")
+    expect(reasonOf(await run(`BASE=feature; git push origin "HEAD:$BASE"`, { cwd: checkout }))).toBe("all commands safe")
+    const d = await run(`BASE=feature; ${EVAL} && git push origin "HEAD:$BASE"`, { cwd: checkout })
+    expect({ decision: d.decision, reason: reasonOf(d) }).toEqual({ decision: "pass", reason: "deferred to classifier: git: push target in a variable" })
+  })
+
+  test("a line that can change what bun or eval runs → the eval is not recognized", async () => {
+    for (const before of [
+      "bun() { echo 'git push --force origin main'; }; ",
+      "eval() { :; }; ",
+      "hash -p /tmp/evil bun; ",
+      "builtin hash -p /tmp/evil bun; ",
+      "PATH=/tmp/evil:$PATH; ",
+      "export PATH=/tmp/evil:$PATH; ",
+    ]) {
+      await handedOver(`${before}${EVAL} && bash "$LANDING_SCRIPTS/gates.sh"`)
+      await handedOver(`${before}${EVAL}`)
+    }
   })
 
   test("it leaves the line's own variables readable", async () => {
@@ -216,7 +249,7 @@ describe("the parts", () => {
   const folder = resolve(home, "scripts", "landing-skills")
   const known = (command: string, inherited?: string) => {
     const ast = parse(command)
-    const vars = literalVariables(ast, { evals: findLandingEvals(ast, home), folder, inherited })
+    const vars = literalVariables(ast, { evals: findLandingEvals(ast, home, command), folder, inherited })
     return Object.fromEntries([...vars].map(([k, v]) => [k, v.value]))
   }
 

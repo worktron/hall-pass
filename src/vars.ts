@@ -36,7 +36,7 @@
  */
 
 import { BINARY, unquote } from "./parser.ts"
-import { LANDING_EVAL_WRITES } from "./metamax-landing.ts"
+import { LANDING_EVAL_WRITES } from "./metamax-scripts.ts"
 
 export interface LiteralVar {
   /** The value the assignment gives the variable. */
@@ -96,7 +96,7 @@ export function resolveRead(part: Node, vars: LiteralVars): string | null {
 }
 
 /**
- * metamax's landing evals on the line (metamax-landing.ts), when the hook
+ * metamax's landing evals on the line (metamax-scripts.ts), when the hook
  * knows where metamax lives and nothing on the line can change that.
  */
 export interface LandingVars {
@@ -220,7 +220,7 @@ interface WriterScan {
   writerText: string[]
   /** The script can write a variable its text does not name. */
   unbounded: boolean
-  /** Where each of metamax's landing evals ends (metamax-landing.ts): writers of LANDING_EVAL_WRITES only. */
+  /** Where each of metamax's landing evals ends (metamax-scripts.ts): writers of LANDING_EVAL_WRITES only. */
   landingEnds: number[]
 }
 

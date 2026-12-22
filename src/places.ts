@@ -63,7 +63,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
 /**
  * The METAMAX_HOME a script reads: `outer` (the value it starts with) when
  * nothing in it can change the variable, else null. `landingEvals` are
- * metamax's landing evals on the line (metamax-landing.ts), which write only
+ * metamax's landing evals on the line (metamax-scripts.ts), which write only
  * their own six names.
  */
 export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, landingEvals?: ReadonlySet<object>): string | null {

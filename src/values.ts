@@ -18,6 +18,7 @@
 
 import { homedir } from "os"
 import { extractWordValue, PARAM_OP } from "./parser.ts"
+import { LANDING_EVAL_WRITES } from "./metamax-scripts.ts"
 
 /** Candidate values per variable name. A candidate that still holds a `$` is (partly) unknown. */
 export type PossibleValues = Map<string, string[]>
@@ -44,9 +45,11 @@ const VAR_WRITERS = new Set(["read", "mapfile", "readarray", "getopts"])
 /**
  * Walk a shfmt AST and collect, for every variable name, the values the line
  * could give it. HOME and TMPDIR start with the hook's own values, since the
- * command's shell inherits the same environment.
+ * command's shell inherits the same environment. Each of metamax's landing
+ * evals (`landingEvals`, metamax-scripts.ts) gives the six names it writes a
+ * value the line cannot pin down.
  */
-export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: string } = {}): PossibleValues {
+export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: string } = {}, landingEvals: ReadonlySet<object> = new Set()): PossibleValues {
   const raw = new Map<string, string[]>()
   const add = (name: string | undefined, value: string) => {
     if (!name) return
@@ -91,6 +94,7 @@ export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: stri
     }
 
     // read X, mapfile X, getopts spec X, printf -v X.
+    if (landingEvals.has(n)) for (const written of LANDING_EVAL_WRITES) unknown(written)
     if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
       const words = (n.Args as Array<Record<string, unknown>>).map((w) => extractWordValue(w) ?? "")
       const cmd = words[0]

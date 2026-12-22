@@ -92,7 +92,7 @@ export interface CommandInfo {
    */
   stdinFromPipe?: boolean
   /**
-   * True for metamax's landing eval (metamax-landing.ts), which the line
+   * True for metamax's landing eval (metamax-scripts.ts), which the line
    * found it to be: its argument renders as `$(...)`, so the eval rule
    * cannot tell it apart by its words.
    */
