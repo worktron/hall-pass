@@ -206,12 +206,36 @@ enabled = true
     expect((await loadConfig()).audit.keep_days).toBe(0);
   });
 
-  test("audit.keep_days that is not a whole number of days is ignored", async () => {
+  test("audit.keep_days that is not a whole number of days keeps every archive", async () => {
     const configPath = resolve(tmpDir, "config.toml");
     process.env.HALL_PASS_CONFIG = configPath;
-    for (const value of ["-5", "2.5", '"30"', "true"]) {
+    for (const value of ["-5", "2.5", '"90"', "true"]) {
       await writeFile(configPath, `[audit]\nkeep_days = ${value}\n`);
-      expect((await loadConfig()).audit.keep_days).toBe(60);
+      expect((await loadConfig()).audit.keep_days).toBe(0);
+    }
+  });
+
+  test("a global config that cannot be parsed keeps every archive", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 365\n[broken\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).audit.keep_days).toBe(0);
+  });
+
+  test("a log a repository's .hall-pass moves is never pruned", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
+    const repo = resolve(tmpDir, "repo");
+    await mkdir(resolve(repo, ".git"), { recursive: true });
+    await writeFile(resolve(repo, ".hall-pass"), `[audit]\npath = "${tmpDir}/elsewhere/app.log"\n`);
+
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(repo);
+      const config = await loadConfig();
+      expect(config.audit.path).toBe(`${tmpDir}/elsewhere/app.log`);
+      expect(config.audit.keep_days).toBe(0);
+    } finally {
+      process.chdir(originalCwd);
     }
   });
 

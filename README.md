@@ -222,7 +222,8 @@ enabled = true
 # Log file path (default: ~/.config/hall-pass/audit.jsonl)
 path = "~/.config/hall-pass/audit.jsonl"
 # Days of rotated archives to keep; older ones are deleted at each rotation
-# (0 keeps all). Global config only: a repository's .hall-pass cannot set it.
+# (0, or a value that is not a whole number, keeps all). Global config only: a
+# repository's .hall-pass cannot set it, and a log it moves is never pruned.
 keep_days = 60
 
 [classifier]
