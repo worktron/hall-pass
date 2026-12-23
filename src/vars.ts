@@ -80,8 +80,11 @@ export const ARITHMETIC_TESTS: ReadonlySet<number> = new Set([133, 134, 135, 136
 /** `[[ -v name ]]`, as the pinned shfmt numbers it; vars.test.ts checks it. */
 export const VARIABLE_SET_TEST = 127
 
-/** A subscript in a variable's name is arithmetic unless it is a plain number, @ or *. */
-const ARITHMETIC_SUBSCRIPT = /\[(?!(?:\d+|@|\*)\])/
+/** `${X@P}`, which runs X as a prompt string: `$(...)` and arithmetic in it too. The pinned shfmt's number for the `@`. */
+export const TRANSFORM = 100
+
+/** A variable's name with a subscript, which is arithmetic unless it is a plain number, @ or *; `-va[X]` is printf's. */
+const ARITHMETIC_SUBSCRIPT = /^(?:-\w)?[A-Za-z_]\w*\[(?!(?:\d+|@|\*)\])/
 
 /** ParamExp fields that make it more than a read of the value. */
 const EXPANSION_FIELDS = ["Excl", "Length", "Width", "Index", "Slice", "Repl", "Names", "Exp", "NestedParam"]
@@ -317,7 +320,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
           const text = word ? literalText(word) : null
           // `declare $V`, `export S{,}=x` (a brace or glob names more than its text),
           // or -n (nameref) / -i (integer: assignments are arithmetic)
-          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
+          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || ARITHMETIC_SUBSCRIPT.test(text) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
           else scan.writerText.push(text)
         }
         break
@@ -342,7 +345,9 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const name = (n.Param as Node | undefined)?.Value
         if (typeof name === "string" && !isPlainRead(n)) scan.doubted.add(name)
         // `${!P}` reads the name in P, its subscript too.
-        if (n.Slice !== undefined || (n.Excl && !n.Names && indexText === "")) scan.unbounded = true
+        const applied = n.Exp as Node | undefined
+        const asPrompt = applied?.Op === TRANSFORM && literalText(applied.Word as Node) === "P"
+        if (n.Slice !== undefined || asPrompt || (n.Excl && !n.Names && indexText === "")) scan.unbounded = true
         break
       }
       case "UnaryTest":

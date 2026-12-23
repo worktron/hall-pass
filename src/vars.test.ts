@@ -6,7 +6,7 @@
 import { describe, test, expect } from "bun:test"
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { literalVariables, writesUnnamed, ARITHMETIC_TESTS, VARIABLE_SET_TEST } from "./vars.ts"
+import { literalVariables, writesUnnamed, ARITHMETIC_TESTS, TRANSFORM, VARIABLE_SET_TEST } from "./vars.ts"
 import { extractCommandInfos, extractRedirects, extractPipeTargets } from "./parser.ts"
 
 const bundledShfmt = resolve(import.meta.dir, "..", "bin", "shfmt")
@@ -138,15 +138,20 @@ test("every form that makes bash evaluate arithmetic can write a variable the te
     "(( X ))", ": $((X))", "for ((X;0;)); do :; done", "[[ X -eq 5 ]]", ": ${a:X}", "declare -i n=X",
     "a[X]=1", "a[X]+=1", "b=([X]=1)", "declare b[X]=1", ": ${a[X]}", ": ${#a[X]}", "P='a[X]'; : ${!P}",
     "[[ -v a[X] ]]", "[[ -v $P ]]", "test -v 'a[X]'", "[ -v 'a[X]' ]", "unset 'a[X]'", "read 'a[X]'", "printf -v 'a[X]' 1",
-    "builtin let X", "command let X", ": {q[X]}>/dev/null",
+    "builtin let X", "command let X", ": {q[X]}>/dev/null", "declare 'a[X]=1'", "export 'a[X]=1'", "printf '-va[X]' 1", "P='$((X))'; : ${P@P}",
   ]
   expect(forms.filter((form) => !writesUnnamed(parse(form)))).toEqual([])
-  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]"]
+  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]", "read -p 'Continue? [y/N] ' a", ": ${X@Q}"]
   expect(plain.filter((form) => writesUnnamed(parse(form)))).toEqual([])
 })
 
 test("VARIABLE_SET_TEST is the pinned shfmt's code for -v", () => {
   expect((parse("[[ -v x ]]") as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }).Stmts[0]!.Cmd.X.Op).toBe(VARIABLE_SET_TEST)
+})
+
+test("TRANSFORM is the pinned shfmt's code for the @ of ${X@P}", () => {
+  const arg = (parse(": ${X@P}") as { Stmts: Array<{ Cmd: { Args: Array<{ Parts: Array<{ Exp: { Op: number } }> }> } }> }).Stmts[0]!.Cmd.Args[1]!
+  expect(arg.Parts[0]!.Exp.Op).toBe(TRANSFORM)
 })
 
 test("ARITHMETIC_TESTS are the pinned shfmt's codes for -eq -ne -le -ge -lt -gt", () => {
