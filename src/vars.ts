@@ -86,6 +86,13 @@ export const TRANSFORM = 100
 /** A variable's name with a subscript, which is arithmetic unless it is a plain number, @ or *; `-va[X]` is printf's. */
 const ARITHMETIC_SUBSCRIPT = /^(?:-\w)?[A-Za-z_]\w*\[(?!(?:\d+|@|\*)\])/
 
+/**
+ * A declaration's word that makes its values more than text: -n (a value
+ * names a variable), -i (arithmetic), -a and -A (a quoted `([X]=1)` is an
+ * array), or a subscript anywhere in it, in quotes too.
+ */
+const DECLARED_CODE = /^[-+]\w*[niaA]|\[(?!(?:\d+|@|\*)\])/
+
 /** ParamExp fields that make it more than a read of the value. */
 const EXPANSION_FIELDS = ["Excl", "Length", "Width", "Index", "Slice", "Repl", "Names", "Exp", "NestedParam"]
 
@@ -298,8 +305,8 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
         else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
         else if (DECLARATIONS.has(name)) {
-          // -n and -i, as for a DeclClause below.
-          if (args.some((arg) => /^[-+].*[ni]/.test(literalText(arg) ?? ""))) scan.unbounded = true
+          // As for a DeclClause below.
+          if (args.some((arg) => DECLARED_CODE.test(literalText(arg) ?? ""))) scan.unbounded = true
           writerArgs(args)
         }
         break
@@ -314,13 +321,13 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
             const value = arg.Value as Node | undefined
             const text = value ? literalText(value) : null
             if (text !== null) scan.writerText.push(text)
+            if (DECLARED_CODE.test(text ?? "")) scan.unbounded = true
             continue
           }
           const word = arg.Value as Node | undefined
           const text = word ? literalText(word) : null
-          // `declare $V`, `export S{,}=x` (a brace or glob names more than its text),
-          // or -n (nameref) / -i (integer: assignments are arithmetic)
-          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || ARITHMETIC_SUBSCRIPT.test(text) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
+          // `declare $V`, `export S{,}=x` (a brace or glob names more than its text)
+          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || DECLARED_CODE.test(text)) scan.unbounded = true
           else scan.writerText.push(text)
         }
         break
