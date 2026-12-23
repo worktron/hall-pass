@@ -91,6 +91,7 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "IFS=: read; IFS=:; T=x:run-shell:id; tmux -L $T ls",
       "N=I; read ${N}FS; T=x:run-shell:id; tmux -L $T ls",
       "echo 'IFS=: read'; tmux ls",
+      "X=I; X=${X}FS=5; (( X )); T=x5run-shell5id; tmux -L $T ls",
       "J='--json-output HOME/.ssh/config'; xcrun devicectl list devices $J",
       "X='5 -j HOME/.ssh/config'; xcrun devicectl list devices --timeout $X",
       "xcrun devicectl list devices --json-out*",

@@ -26,7 +26,7 @@ import { realpathSync } from "fs"
 import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { writesComputedName, writesUnnamed } from "./vars.ts"
+import { scanWriters, writesUnnamed } from "./vars.ts"
 
 export interface Scope {
   /** Every directory a relative path may be resolved against; null when a directory change cannot be placed. */
@@ -201,11 +201,11 @@ function writesVariable(name: string, ast: unknown, text: string, inherited?: st
 /**
  * True when the script may change IFS for more than one `read`: it names the
  * variable more often than `IFS=… read` commands do, or may write a variable
- * whose name it works out.
+ * its text does not name.
  */
 function changesIfs(ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): boolean {
   const forRead = commands.filter((c) => c.name === "read" && c.path === undefined).flatMap((c) => c.assigns).filter((a) => a.name === "IFS").length
-  return text.split("IFS").length - 1 !== forRead || spellsOtherwise("IFS", /(?!)/g, ast) || writesComputedName(ast, landingEvals)
+  return text.split("IFS").length - 1 !== forRead || spellsOtherwise("IFS", /(?!)/g, ast) || scanWriters(ast, undefined, landingEvals).unbounded
 }
 
 /**
