@@ -6,7 +6,7 @@
 import { describe, test, expect } from "bun:test"
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { literalVariables, writesUnnamed, ARITHMETIC_TESTS } from "./vars.ts"
+import { literalVariables, writesUnnamed, ARITHMETIC_TESTS, VARIABLE_SET_TEST } from "./vars.ts"
 import { extractCommandInfos, extractRedirects, extractPipeTargets } from "./parser.ts"
 
 const bundledShfmt = resolve(import.meta.dir, "..", "bin", "shfmt")
@@ -130,6 +130,23 @@ describe("literalVariables", () => {
       expect(known(line).S ?? known(line).PWD ?? known(line)._ ?? known(line).REPLY ?? known(line).BASH_ENV).toBeUndefined()
     })
   }
+})
+
+test("every form that makes bash evaluate arithmetic can write a variable the text does not name", () => {
+  // Each was run in bash 5.3 with X='IFS=5' and changed IFS.
+  const forms = [
+    "(( X ))", ": $((X))", "for ((X;0;)); do :; done", "[[ X -eq 5 ]]", ": ${a:X}", "declare -i n=X",
+    "a[X]=1", "a[X]+=1", "b=([X]=1)", "declare b[X]=1", ": ${a[X]}", ": ${#a[X]}", "P='a[X]'; : ${!P}",
+    "[[ -v a[X] ]]", "[[ -v $P ]]", "test -v 'a[X]'", "[ -v 'a[X]' ]", "unset 'a[X]'", "read 'a[X]'", "printf -v 'a[X]' 1",
+    "builtin let X", "command let X", ": {q[X]}>/dev/null",
+  ]
+  expect(forms.filter((form) => !writesUnnamed(parse(form)))).toEqual([])
+  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]"]
+  expect(plain.filter((form) => writesUnnamed(parse(form)))).toEqual([])
+})
+
+test("VARIABLE_SET_TEST is the pinned shfmt's code for -v", () => {
+  expect((parse("[[ -v x ]]") as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }).Stmts[0]!.Cmd.X.Op).toBe(VARIABLE_SET_TEST)
 })
 
 test("ARITHMETIC_TESTS are the pinned shfmt's codes for -eq -ne -le -ge -lt -gt", () => {

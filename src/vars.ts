@@ -60,7 +60,7 @@ const SHELL_MANAGED = new Set([
 ])
 
 /** Builtins that run a string or a file as shell code: anything could be assigned. */
-const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "fc"])
+const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "fc", "let"])
 
 /** Builtins that write a variable named by an argument (printf only with -v: writesWithV). */
 const VARIABLE_WRITERS = new Set(["read", "mapfile", "readarray", "getopts", "unset", "wait"])
@@ -76,6 +76,12 @@ const ARITHMETIC_NODES = new Set(["ArithmCmd", "ArithmExp", "LetClause", "CStyle
  * as the pinned shfmt numbers them; vars.test.ts checks each one.
  */
 export const ARITHMETIC_TESTS: ReadonlySet<number> = new Set([133, 134, 135, 136, 137, 138])
+
+/** `[[ -v name ]]`, as the pinned shfmt numbers it; vars.test.ts checks it. */
+export const VARIABLE_SET_TEST = 127
+
+/** A subscript in a variable's name is arithmetic unless it is a plain number, @ or *. */
+const ARITHMETIC_SUBSCRIPT = /\[(?!(?:\d+|@|\*)\])/
 
 /** ParamExp fields that make it more than a read of the value. */
 const EXPANSION_FIELDS = ["Excl", "Length", "Width", "Index", "Slice", "Repl", "Names", "Exp", "NestedParam"]
@@ -252,9 +258,15 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const writerArgs = (words: Node[]) => {
     for (const word of words) {
       const text = literalText(word)
-      if (text === null || NAME_EXPANSION.test(unquotedText(word))) scan.unbounded = true
+      if (text === null || NAME_EXPANSION.test(unquotedText(word)) || ARITHMETIC_SUBSCRIPT.test(text)) scan.unbounded = true
       else scan.writerText.push(text)
     }
+  }
+
+  /** A name a `-v` test looks up: its subscript is evaluated. */
+  const testsName = (word: Node | undefined) => {
+    const text = word ? literalText(word) : ""
+    if (text === null || ARITHMETIC_SUBSCRIPT.test(text)) scan.unbounded = true
   }
 
   const walk = (node: unknown): void => {
@@ -265,6 +277,10 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
     if (!node || typeof node !== "object") return
     const n = node as Node
     if (ARITHMETIC_NODES.has(n.Type as string)) scan.unbounded = true
+    // `${a[X]}`, `a[X]=1`, `a=([X]=1)`
+    const index = n.Index as Node | undefined
+    const indexText = index ? literalText(index) : ""
+    if (indexText === null || (indexText !== "" && !/^(\d+|@|\*)$/.test(indexText))) scan.unbounded = true
 
     switch (n.Type) {
       case "CallExpr": {
@@ -277,6 +293,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
+        else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
         else if (DECLARATIONS.has(name)) {
           // -n and -i, as for a DeclClause below.
           if (args.some((arg) => /^[-+].*[ni]/.test(literalText(arg) ?? ""))) scan.unbounded = true
@@ -324,19 +341,20 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
       case "ParamExp": {
         const name = (n.Param as Node | undefined)?.Value
         if (typeof name === "string" && !isPlainRead(n)) scan.doubted.add(name)
-        // An index is arithmetic unless it is a plain number, @ or *.
-        const index = n.Index as Node | undefined
-        const indexText = index ? literalText(index) : ""
-        if (n.Slice !== undefined || indexText === null || (indexText !== "" && !/^(\d+|@|\*)$/.test(indexText))) {
-          scan.unbounded = true
-        }
+        // `${!P}` reads the name in P, its subscript too.
+        if (n.Slice !== undefined || (n.Excl && !n.Names && indexText === "")) scan.unbounded = true
         break
       }
+      case "UnaryTest":
+        if (n.Op === VARIABLE_SET_TEST) testsName(n.X as Node | undefined)
+        break
     }
 
     // A redirect `{S}>file` stores the file descriptor it opens in S.
     const fd = (n.N as Node | undefined)?.Value
     if (typeof fd === "string" && fd.startsWith("{")) scan.doubted.add(fd.slice(1, -1))
+    // `{q[X]}>file` does too, and evaluates X; shfmt reads the braces as an argument.
+    if (n.Type === "CallExpr" && ((n.Args as Node[] | undefined) ?? []).some((arg) => /^\{\w+\[.*\]\}$/.test(unquotedText(arg)))) scan.unbounded = true
 
     for (const value of Object.values(n)) {
       if (value && typeof value === "object") walk(value)
