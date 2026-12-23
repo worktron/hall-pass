@@ -21,7 +21,8 @@
  * after a failed cd, so the starting directory drops out.
  */
 
-import { isAbsolute } from "path"
+import { basename, dirname, isAbsolute, join, resolve } from "path"
+import { realpathSync } from "fs"
 import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
@@ -43,6 +44,32 @@ export interface Scope {
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
   return { places: cwd ? [cwd] : null, tmpdirTrusted: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+}
+
+/**
+ * Where a literal path lands from every directory the script could be in, its
+ * folder's symlinks followed; null when it cannot be placed: a `..`, a
+ * variable other than a trusted `$TMPDIR`, a wildcard, a brace.
+ */
+export function landingsIn(raw: string, scope: Scope): string[] | null {
+  let path = raw
+  if (path.startsWith("$TMPDIR/")) {
+    const tmp = process.env.TMPDIR
+    if (!tmp || !scope.tmpdirTrusted) return null
+    path = tmp.replace(/\/+$/, "") + path.slice("$TMPDIR".length)
+  }
+  if (/[*?\[\]{}$`]/.test(path) || path.split("/").includes("..")) return null
+  path = expandTilde(path)
+  const landings = isAbsolute(path) ? [resolve(path)] : scope.places?.map((place) => resolve(place, path)) ?? null
+  return landings?.flatMap((landing) => [landing, realPath(landing)]) ?? null
+}
+
+/** The path with the symlinks of whatever part of it exists followed. */
+function realPath(path: string): string {
+  try { return realpathSync(path) } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realPath(parent), basename(path))
+  }
 }
 
 type Node = Record<string, unknown>

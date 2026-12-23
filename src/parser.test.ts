@@ -26,7 +26,7 @@ async function commandsIn(command: string): Promise<string[]> {
 
 /** Helper: parse a shell command and extract genuine pipe-target names */
 async function pipeTargetsIn(command: string): Promise<string[]> {
-  return extractPipeTargets(await astOf(command))
+  return extractPipeTargets(await astOf(command)).map((c) => c.name)
 }
 
 describe("extractCommands", () => {

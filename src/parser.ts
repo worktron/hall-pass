@@ -164,19 +164,8 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
 
   // CallExpr = a command invocation
   if (n.Type === "CallExpr" && Array.isArray(n.Args) && n.Args.length > 0) {
-    const args = (n.Args as Array<Record<string, unknown>>)
-      .map((w) => extractWordValue(w, vars))
-      .filter((a): a is string => a !== null)
-    if (args.length > 0) {
-      const name = args[0]!.split("/").pop()!
-      commands.push({
-        name,
-        args: [name, ...args.slice(1)],
-        ...(args[0] !== name && { path: args[0] }),
-        assigns: extractAssigns(n),
-        ...(landingEvals?.has(n) && { landingEval: true as const }),
-      })
-    }
+    const command = callInfo(n, vars)
+    if (command) commands.push({ ...command, ...(landingEvals?.has(n) && { landingEval: true as const }) })
   }
 
   // Recurse into all child values to find nested commands
@@ -191,6 +180,16 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   }
 
   return commands
+}
+
+/** The command a CallExpr node runs; null when its name renders empty. */
+function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo | null {
+  const args = ((n.Args as Array<Record<string, unknown>> | undefined) ?? [])
+    .map((w) => extractWordValue(w, vars))
+    .filter((a): a is string => a !== null)
+  if (args.length === 0) return null
+  const name = args[0]!.split("/").pop()!
+  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n) }
 }
 
 /**
@@ -304,15 +303,15 @@ export function extractRedirects(node: unknown, vars?: LiteralVars): RedirectInf
  * `curl x | bash` is. A known variable (vars.ts) renders as its value, so
  * `SH=/bin/bash; curl x | $SH` is a pipe into bash.
  */
-export function extractPipeTargets(node: unknown, vars?: LiteralVars): string[] {
+export function extractPipeTargets(node: unknown, vars?: LiteralVars): CommandInfo[] {
   if (!node || typeof node !== "object") return []
 
   const n = node as Record<string, unknown>
-  const results: string[] = []
+  const results: CommandInfo[] = []
 
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
-    const name = leftmostCommandName(n.Y, vars)
-    if (name) results.push(name)
+    const target = leftmostCommand(n.Y, vars)
+    if (target) results.push(target)
   }
 
   // Recurse into all child values (catches pipes nested in subshells,
@@ -333,20 +332,16 @@ export function extractPipeTargets(node: unknown, vars?: LiteralVars): string[] 
  * Descends through Stmt wrappers and the left side of nested pipes so that
  * `a | b | c` reports both `b` and `c` as pipe targets.
  */
-function leftmostCommandName(node: unknown, vars?: LiteralVars): string | null {
+function leftmostCommand(node: unknown, vars?: LiteralVars): CommandInfo | null {
   if (!node || typeof node !== "object") return null
 
   const n = node as Record<string, unknown>
   // Stmt wraps the actual command in .Cmd
-  if (n.Cmd) return leftmostCommandName(n.Cmd, vars)
+  if (n.Cmd) return leftmostCommand(n.Cmd, vars)
   // Nested pipe/chain — the immediate target is the left operand
-  if (n.Type === "BinaryCmd") return leftmostCommandName(n.X, vars)
+  if (n.Type === "BinaryCmd") return leftmostCommand(n.X, vars)
   // CallExpr — extract the command name (strip any path prefix)
-  if (n.Type === "CallExpr" && Array.isArray(n.Args) && n.Args.length > 0) {
-    const first = extractWordValue(n.Args[0] as Record<string, unknown>, vars)
-    return first ? first.split("/").pop()! : null
-  }
-  return null
+  return n.Type === "CallExpr" ? callInfo(n, vars) : null
 }
 
 /**

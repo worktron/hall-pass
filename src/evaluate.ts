@@ -17,16 +17,16 @@
  */
 
 import { basename, dirname, resolve, isAbsolute } from "path"
-import { lstatSync } from "fs"
+import { lstatSync, statSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 import { expandTilde, type HallPassConfig } from "./config.ts"
 import { isInsideScratchDir, gitTracksFile } from "./repo.ts"
 import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, INJECTION_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
-import { INSPECTORS, readShellOptions } from "./inspectors.ts"
+import { INSPECTORS, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { isPathAwareCommand, checkCommandPaths } from "./paths.ts"
+import { isPathAwareCommand, checkCommandPaths, checkFilePath, type PathDecision } from "./paths.ts"
 import { checkCommandFeedback } from "./feedback.ts"
-import { rootScope, type Scope } from "./places.ts"
+import { rootScope, landingsIn, type Scope } from "./places.ts"
 import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
 
@@ -49,7 +49,8 @@ export type EvalResult =
    * check met a value nobody can read.
    */
   | { decision: "prompt"; reason: string; message: string; hard?: boolean; unreadable?: boolean }
-  | { decision: "pass"; reason: string }
+  /** `form` marks a command hall-pass knows, in a form it does not allow (`tmux kill-server`): a variable that could make an allowed line one of these makes it unknown (decide.ts). */
+  | { decision: "pass"; reason: string; form?: boolean }
   | { decision: "feedback"; suggestion: string }
 
 export interface EvalContext {
@@ -75,6 +76,8 @@ export interface EvalContext {
    * read, and the check makes it a judgment call instead of passing it.
    */
   strictPlaceholders?: boolean
+  /** Set inside a `bash -c` or `eval` script: its variables' values were not worked out, so no value check follows the rule that reads one. */
+  nested?: boolean
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
   within: (scope: Scope) => EvalContext
@@ -120,6 +123,7 @@ function scopedContext(outer: EvalContext, scope: Scope): EvalContext {
   const ctx: EvalContext = {
     ...outer,
     scope,
+    nested: true,
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
     within: (inner) => scopedContext(ctx, inner),
   }
@@ -157,12 +161,14 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
   // 1b. A shell a wrapper hands piped input to (`curl … | heavy-run.sh bash`)
   //     runs it as code: the same hard stop decide.ts gives `curl … | bash`,
   //     which reads the pipe target's own name and so sees only the wrapper.
-  if (cmdInfo !== rawCmdInfo && cmdInfo.stdinFromPipe && PIPE_SHELLS.has(name)) {
+  if (cmdInfo !== rawCmdInfo && cmdInfo.stdinFromPipe && PIPE_SHELLS.has(name) && !ignoresPipedInput(cmdInfo, ctx.scope)) {
     return { decision: "prompt", reason: `pipe to ${name}`, message: `Piping into "${name}" executes arbitrary piped content as code`, hard: true }
   }
 
   // 2. Check env var assignments for dangerous variables
   for (const assign of cmdInfo.assigns) {
+    // In front of `read`, IFS changes only how that one read splits its input.
+    if (assign.name === "IFS" && name === "read" && cmdInfo.path === undefined) continue
     if (DANGEROUS_ENV_VARS.has(assign.name)) {
       return {
         decision: "prompt",
@@ -181,7 +187,9 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // 4. Path checking (only for commands whose positional args are file paths)
   if (isPathAwareCommand(name)) {
-    const pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders)
+    let pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders)
+    // cp only reads its source: `cp .env /tmp/x.backup` is the read `cat .env` is.
+    if (!pathDecision.allowed && name === "cp") pathDecision = copyToThrowaway(cmdInfo, ctx) ?? pathDecision
     if (!pathDecision.allowed) {
       return { decision: "prompt", reason: `path-blocked: ${name} ${pathDecision.reason}`, message: `"${name}" targets ${pathDecision.reason}`, hard: true }
     }
@@ -288,6 +296,35 @@ function throwawayRm(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null 
     if (!landings || !landings.every((path) => isInsideScratchDir(path))) return null
   }
   return { decision: "allow", reason: "rm: throwaway paths" }
+}
+
+/**
+ * `cp <file> <temp file>` judged as a read of the first, so `cp .env
+ * /tmp/x.backup` is the read `cat .env` is. Null keeps the plain check,
+ * every path as a write: any other shape, a target that is not strictly
+ * inside a throwaway folder (isInsideScratchDir), a folder that is there,
+ * since the copy then keeps the source's name, and a line that makes a link,
+ * which could lead out of the throwaway folder.
+ */
+function copyToThrowaway(cmdInfo: CommandInfo, ctx: EvalContext): PathDecision | null {
+  if (ctx.nested || ctx.pipelineCommands.some((c) => c.name === "ln")) return null
+  const words = cmdInfo.args.slice(1)
+  while (words[0] !== undefined && /^-[finpvX]+$/.test(words[0])) words.shift()
+  if (words.length !== 2 || words[0]!.startsWith("-") || words[1]!.startsWith("-")) return null
+  const [source, target] = words as [string, string]
+  const landings = landingsIn(target, ctx.scope)
+  if (!landings || /(?:^|\/)\.?$/.test(target) || !landings.every((path) => isInsideScratchDir(path) && !isFolder(path))) return null
+  // `mkdir -p /tmp/new/a && cp .env /tmp/new` copies into the folder it just made.
+  const makesFolder = ctx.pipelineCommands.some((c) => (c.name === "mkdir" || c.name === "git") &&
+    c.args.slice(1).some((a) => landingsIn(a, ctx.scope)?.some((made) => landings.some((path) => made === path || made.startsWith(path + "/")))))
+  if (makesFolder) return null
+  const read = checkFilePath(source, "read", ctx.config)
+  if (!read.allowed) return read
+  return landings.map((path) => checkFilePath(path, "write", ctx.config)).find((d) => !d.allowed) ?? read
+}
+
+function isFolder(path: string): boolean {
+  try { return statSync(path).isDirectory() } catch { return false }
 }
 
 const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])

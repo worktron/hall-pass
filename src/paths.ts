@@ -9,6 +9,7 @@ import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
 import { gitTracksFile } from "./repo.ts"
 import { basename, dirname, extname, resolve } from "path"
+import { lstatSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 
 export interface PathDecision {
@@ -83,6 +84,18 @@ function isTrackedSourceCode(filePath: string): boolean {
 }
 
 /**
+ * True for the files directly in ~/.ssh that hold no secret: public keys, the
+ * known hosts and the client's config. A symlink could lead to a private key,
+ * so it does not count, and neither does a name the shell would still expand.
+ */
+function isPublicSshFile(filePath: string): boolean {
+  const resolved = resolve(expandTilde(filePath))
+  if (dirname(resolved) !== expandTilde("~/.ssh")) return false
+  if (!/^(?:[\w@.-]+\.pub|known_hosts[\w.-]*|(?:[\w-]+\.)?config)$/.test(basename(resolved))) return false
+  try { return !lstatSync(resolved).isSymbolicLink() } catch { return true }
+}
+
+/**
  * Check a single file path against protection rules.
  */
 export function checkFilePath(
@@ -92,10 +105,12 @@ export function checkFilePath(
 ): PathDecision {
   // Check protected paths — block ALL operations
   const exempt = config.paths.exempt_tracked_source_code ?? []
+  const publicRead = config.paths.exempt_public_ssh ?? []
   let trackedSourceCode: boolean | undefined
   for (const pattern of config.paths.protected) {
     if (matchesPattern(filePath, pattern)) {
       if (exempt.includes(pattern) && (trackedSourceCode ??= isTrackedSourceCode(filePath))) continue
+      if (operation === "read" && publicRead.includes(pattern) && isPublicSshFile(filePath)) continue
       return { allowed: false, reason: `matches protected path ${pattern}` }
     }
   }

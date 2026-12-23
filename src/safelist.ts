@@ -38,7 +38,7 @@ export const SAFE_COMMANDS = new Set([
   // ── Text processing ──────────────────────────────────────────────────
   "grep", "egrep", "fgrep", "rg", "sort", "uniq",
   "tr", "cut", "wc", "head", "tail", "tee", "jq",
-  "nl", "fold", "column", "paste", "comm", "shuf",
+  "nl", "fold", "column", "paste", "comm", "shuf", "col",
   "base64",   // decode/encode only; `base64 -d | sh` is caught by the pipe-target check
 
   // ── File operations ──────────────────────────────────────────────────
@@ -53,7 +53,7 @@ export const SAFE_COMMANDS = new Set([
   "echo", "printf", "pwd", "which", "whoami", "test", "[", "true", "false",
   "cd", "pushd", "popd", "export", "set", "unset", "read",
   "type", "date", "seq", "uuidgen", "bc",
-  ":", "break", "continue",   // null command and loop control
+  ":", "break", "continue", "exit",   // null command and loop control
   "umask",                    // affects only the hook's own subshell
 
   // ── System info (read-only) ──────────────────────────────────────────

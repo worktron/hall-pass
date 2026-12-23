@@ -25,6 +25,24 @@ This correctly handles:
 
 Two commands are judged by their operands rather than their name. `rm` is auto-approved when every target is a literal path strictly inside a throwaway root (the OS temp directory, `$TMPDIR`, `/tmp`, `/var/folders`, or a `scratchpad` directory) with no `..` segment: `rm /tmp/edit.py`, `rm -rf $TMPDIR/build`, `rm -f <scratchpad>/dbg.test.ts`. A variable the line sets to a fixed path is read as that path (see below), so `S=<scratchpad>/mt2; rm -rf $S; mkdir -p $S` passes. A target anywhere else, a bare `rm -rf`, a root itself (`rm -rf /tmp`), a glob, any other variable, or a symlink that points out of the root keeps the prompt. `bash <file>` (`sh`, `zsh`) is auto-approved when the file is a regular file tracked by its repository, reached by a path with no `..`: `bash scripts/ship-gates.sh` from a checkout is the same act as `./scripts/ship-gates.sh`. A relative path is judged by the repository the command runs in, a full path by the repository that holds the file, wherever the command runs, and a leading `$METAMAX_HOME` reads as the hook's own value unless the line can set it, so `bash "$METAMAX_HOME/scripts/review-branch.sh"` from any project is metamax's tracked script. An untracked file, a file no repository tracks, a tracked symlink out of the tree, `-c`, and a script on stdin (`bash -`, a heredoc, `curl … | bash`) keep the prompt. So do metamax's scripts that push, merge or open a pull request (`push-branch.sh`, `merge-pr.sh`, `run-land-main.sh`, `land-and-wait.sh`, `land-local.sh`, `land-remote.sh`, `push-staging.sh`, `open-pr.ts`, `land-main.sh`, `land-slot.sh`, `release.sh`), by any runner including `bun`, matched by file name in any repository: publishing waits for the user's yes, and auto mode's reviewer reads the conversation. Both rules follow the line's own moves. A relative path has to pass from every directory the line could be standing in: where it starts plus each `cd` or `pushd` target, so `cd ~/proj && rm -rf src` from a scratchpad prompts and `cd /tmp/x && bash scripts/y.sh` is judged by `/tmp/x/scripts/y.sh`. A line that is one `cd /dir && …` chain runs only in `/dir`, so `cd <scratchpad> && rm -rf out` passes from anywhere. A `cd` hall-pass cannot place (a variable it cannot resolve, a relative path, `-`, `popd`) and `find -execdir` leave relative paths unplaced, and they prompt. `$TMPDIR` is read as the hook's own only when nothing on the line can set it (`TMPDIR=…`, `export`, `read`, a prefix assignment). `bash -c '…'` and `eval '…'` scripts start where the line is and add their own moves.
 
+Some commands are known by what they are asked to do, because one form reads and another changes something:
+
+| Auto-approved | Left to review, or a hard stop |
+|---|---|
+| `man <page>`, `man -P cat` | `man -P <program>`, `man ./file` |
+| `simctl list`, `get_app_container`, `io … screenshot <file>` | `simctl boot`, `erase`, `spawn`, … |
+| `devicectl list` | `devicectl device …` |
+| `axe` screen reads, taps and typing when `--udid` is a simulator on this Mac | the same on a phone, or a device the line does not name |
+| `dev status`, `logs`, `log`, `which` | `dev up`, `restart`, …, and a repository's own `bin/dev` |
+| `tmux capture-pane -p`, `display-message -p`, `list-*` | any other tmux command, a second one after `;`, a `#(…)` format |
+| `PlistBuddy -c Print` | `-c Set`, `Add`, `Delete`, … |
+| `mktemp` | `mktemp` in a protected folder |
+| `bash -n` | `bash -n -i`, which runs its input |
+| `op … --help`, a variable in it set by the line to plain words | `op $c --help` with `c` unknown |
+| `IFS=, read …` | `IFS=` in front of any other command |
+
+A file one of these writes or reads (a screenshot, a plist) is judged like any other path, from every folder the line could be in and with symlinked folders followed: `cd ~/.ssh && xcrun simctl io booted screenshot config` is a hard stop. A simulator is recognized by its folder under `~/Library/Developer/CoreSimulator/Devices`, not by the shape of its id, which a phone's id can share.
+
 ### Layer 2: Git safety
 
 Git commands get deeper inspection of subcommands and flags. Safe operations are auto-approved; destructive ones prompt.
@@ -72,6 +90,10 @@ Default protected paths (always active):
 - `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**` — key directories
 - `**/*.pem`, `**/*id_rsa*` — key files
 
+Reading a file directly in `~/.ssh` that holds no key is allowed: `*.pub`, `known_hosts*`, `config` and `*.config`, unless it is a symlink. Every write to one still stops, `ssh-keygen -R` included, and so does reading `authorized_keys` or a private key. Listing `~/.ssh/**` in your own config protects every file there again.
+
+`cp <file> <new file>` into a temp or `scratchpad` folder is judged as a read of its source, so `cp .env $TMPDIR/env.backup` passes as `cat .env` does. The copy needs a new name: a target that is a folder, or that the same line makes one, keeps the source's name and stops, and so does a copy into the project.
+
 Configurable protection levels:
 - **protected** — blocks all operations (read/write/delete)
 - **read_only** — allows reads, blocks writes and deletes
@@ -105,10 +127,10 @@ The audit log from a month of real use said it plainly: in auto mode, a hall-pas
 
 So hall-pass is mode-aware. In `auto` mode, `plan` mode (which runs shell commands through the same classifier while Claude Code's `useAutoModeDuringPlan` setting is on, its default), and `bypassPermissions` (the user saying "don't ask"), it hands judgment calls to the classifier — it answers nothing, and Claude Code proceeds through its own review. It still answers `ask` for the **hard stops**, in every mode:
 
-- reads, writes, or redirects to protected paths (`~/.ssh`, `.env`, `*.pem`, …)
+- reads, writes, or redirects to protected paths (`~/.ssh`, `.env`, `*.pem`, …), except the reads and copies in Layer 4
 - a hardcoded secret in a command or in file content
 - a known data-exfiltration domain
-- piping downloaded content into a shell (`curl … | bash`)
+- piping downloaded content into a shell (`curl … | bash`). A shell that does not run what the pipe sends is judged like the same command without a pipe: `… | bash -n` checks syntax, `… | bash ./script.sh` runs that file, when it is there
 - code-injecting environment variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, …)
 - git config keys that execute commands (`core.hooksPath`, …), except `core.hooksPath` set to the repository's own hook directory (see Layer 2)
 - `git push` to a protected branch (`main`, `staging`, …) of a network remote — the classifier approves pushes to any branch of the working repo, and a human checkpoint before those branches is the whole point of listing them. A local-path remote or a throwaway repository under a temp directory is not protected (see Layer 2)

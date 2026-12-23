@@ -13,13 +13,63 @@ import { checkGitCommand } from "./git.ts"
 import { DANGEROUS_ENV_VARS } from "./safelist.ts"
 import { checkFilePath, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
-import { scopeOf } from "./places.ts"
+import { landingsIn, scopeOf, type Scope } from "./places.ts"
 import { unwrapCommand } from "./wrappers.ts"
+import { expandTilde } from "./config.ts"
+import { existsSync, lstatSync } from "fs"
 
 export type Inspector = (cmdInfo: CommandInfo, ctx: EvalContext) => EvalResult
 
 const allow = (reason: string): EvalResult => ({ decision: "allow", reason })
 const prompt = (reason: string, message: string): EvalResult => ({ decision: "prompt", reason, message })
+/** No opinion: Claude Code's own review decides, as for any command hall-pass does not know. */
+const unknown = (name: string): EvalResult => ({ decision: "pass", reason: `unknown: ${name}`, form: true })
+
+/** True for a word holding a value no check will read: a `$` left once values are filled in, or inside a `bash -c` script, whose values are never filled in. */
+const opaque = (word: string, ctx: EvalContext): boolean =>
+  word.includes("$") && (ctx.strictPlaceholders === true || ctx.nested === true)
+
+/**
+ * A command that is safe but for one file it reads or writes: allowed unless
+ * that file is protected, from every directory the line could be in. A path
+ * nobody can place is unknown; one held in a variable is judged by each value
+ * the variable could hold (evaluateWithValues in decide.ts).
+ */
+function touches(name: string, path: string, operation: "read" | "write", ctx: EvalContext): EvalResult {
+  if (/^[^/]*:\/\//.test(path)) return unknown(name)
+  const landings = landingsIn(path, ctx.scope)
+  if (!landings) return /^[^$]*(?:\$\w+[^$]*)+$/.test(path) && !opaque(path, ctx) ? allow(`${name}: a file held in a variable`) : unknown(name)
+  for (const landing of landings) {
+    const decision = checkFilePath(landing, operation, ctx.config)
+    if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: ${name} ${decision.reason}`, message: `"${name}" targets ${decision.reason}`, hard: true }
+  }
+  return allow(`${name}: ${operation}s an unprotected file`)
+}
+
+/** AXe commands that read or touch one device's screen. */
+const AXE_SCREEN_COMMANDS = new Set([
+  "describe-ui", "displays", "screenshot",
+  "tap", "swipe", "type", "touch", "gesture", "drag", "draw", "slider", "key", "key-combo", "key-sequence", "button",
+])
+
+/**
+ * True when a device id is a simulator on this Mac, by the folder the
+ * simulator keeps for it. Its shape proves nothing: a connected iPhone has an
+ * id of the same shape, and AXe accepts it.
+ */
+function isSimulator(udid: string): boolean {
+  return /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(udid) &&
+    existsSync(expandTilde(`~/Library/Developer/CoreSimulator/Devices/${udid.toUpperCase()}`))
+}
+
+/** tmux commands that print and change nothing, by full name and alias. */
+const TMUX_READS = new Set([
+  "capture-pane", "capturep", "display-message", "display",
+  "list-sessions", "ls", "list-windows", "lsw", "list-panes", "lsp", "list-clients", "lsc",
+  "list-buffers", "lsb", "list-commands", "lscm", "list-keys", "lsk",
+])
+/** Those that print only with -p; without it they fill a paste buffer or a status line. */
+const TMUX_NEEDS_PRINT = new Set(["capture-pane", "capturep", "display-message", "display"])
 
 /** xargs flags that take a value, attached (`-I{}`) or as the next argument (BSD and GNU). */
 const XARGS_VALUE_FLAGS = new Set(["I", "J", "L", "n", "P", "d", "s", "a", "R", "E", "S"])
@@ -243,11 +293,16 @@ function opExpands(args: string[]): boolean {
   return args.some((a) => /[{}*[\]~$`]/.test(a) || (a.includes("?") && !a.startsWith("op://")))
 }
 
-/** `op [noun [verb]] --help`: help text only, every other word a plain word. */
-function opHelp(args: string[]): boolean {
+/**
+ * `op [noun [verb]] --help`: help text only, every other word a plain word. A
+ * variable among them is judged by each value it could hold (evaluateWithValues
+ * in decide.ts): `op $c --help` with `run -- x` in c runs x, so a value that
+ * could split into a flag is not a plain word.
+ */
+function opHelp(args: string[], ctx: EvalContext): boolean {
   const rest = args.slice(1)
   const help = rest.filter((a) => a === "-h" || a === "--help")
-  return help.length === 1 && rest.every((a) => a === help[0] || (!a.startsWith("-") && !a.includes("$")))
+  return help.length === 1 && rest.every((a) => a === help[0] || !(a.startsWith("-") || a.includes("$(") || opaque(a, ctx) || /\s-|--/.test(a)))
 }
 
 /** pkill and killall: a judgment call, unless the words only list signals or ask for help. */
@@ -503,6 +558,120 @@ export const INSPECTORS: Record<string, Inspector> = {
     return runs ? { decision: "pass", reason: "unknown: fd" } : allow("fd: search")
   },
 
+  // man runs whatever -P names, and prints any file given as a path.
+  man: (cmdInfo) => {
+    const pagers = new Set(["MANPAGER", "PAGER"])
+    if (cmdInfo.assigns.some((a) => a.name !== "MANWIDTH" && !(pagers.has(a.name) && a.value === "cat"))) return unknown("man")
+    const rest = cmdInfo.args.slice(1)
+    const plain = rest.every((a, i) => /^-[afkwh]+$/.test(a) || (a === "-P" && rest[i + 1] === "cat") || /^[\w][\w.+:@-]*$/.test(a))
+    return plain ? allow("man: page") : unknown("man")
+  },
+
+  simctl: (cmdInfo, ctx) => {
+    const [sub, device, operation, ...rest] = cmdInfo.args.slice(1)
+    if (sub === "list" || sub === "help" || sub === "get_app_container") return allow(`simctl: ${sub}`)
+    if (sub !== "io" || operation !== "screenshot" || device === undefined || /\s/.test(device)) return unknown("simctl")
+    const files = rest.filter((a) => !/^--(?:type|display|mask)=[\w-]+$/.test(a))
+    return files.length === 1 && (files[0] === "-" || !files[0]!.startsWith("-")) ? touches("simctl", files[0]!, "write", ctx) : unknown("simctl")
+  },
+
+  devicectl: (cmdInfo, ctx) => {
+    const [sub, ...rest] = cmdInfo.args.slice(1)
+    if (sub === "help" || (cmdInfo.args.length === 2 && (sub === "--help" || sub === "-h" || sub === "--version"))) return allow("devicectl: help")
+    if (sub !== "list") return unknown("devicectl")
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i]!
+      if (opaque(arg, ctx)) return unknown("devicectl")
+      const output = arg.match(/^(?:-j|-l|--json-output|--log-output)(?:=(.*))?$/)
+      if (output) {
+        const result = touches("devicectl", output[1] ?? rest[++i] ?? "", "write", ctx)
+        if (result.decision !== "allow") return result
+      } else if (/^-[^-]*[jl]/.test(arg)) return unknown("devicectl")
+    }
+    return allow("devicectl: list")
+  },
+
+  // AXe reads and drives a simulator or a connected iPhone, by the same
+  // commands, so those pass only for a device that is a simulator here.
+  axe: (cmdInfo, ctx) => {
+    const args = cmdInfo.args.slice(1)
+    if (args[0] === "--output" && (args[1] === "json" || args[1] === "text")) args.splice(0, 2)
+    const [sub, ...rest] = args
+    if (sub === undefined) return unknown("axe")
+    if (["--help", "-h", "--version", "help"].includes(sub)) return allow("axe: help")
+    if (/^[a-z-]+$/.test(sub) && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) return allow("axe: help")
+    if (sub === "list-simulators" || sub === "list-devices" || sub === "doctor") return allow(`axe: ${sub}`)
+    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || a.includes("$(") || /(?:^|\s)--(?:agent|file)(?:[=\s]|$)|\s--udid/.test(a))) return unknown("axe")
+    const devices = rest.flatMap((a, i) => a === "--udid" ? [rest[i + 1] ?? ""] : a.startsWith("--udid=") ? [a.slice("--udid=".length)] : [])
+    if (devices.length !== 1 || !(devices[0]!.includes("$") || isSimulator(devices[0]!))) return unknown("axe")
+    if (sub !== "screenshot") return allow(`axe: ${sub} on a simulator`)
+    const at = rest.findIndex((a) => /^--output(?:=|$)/.test(a))
+    const output = at < 0 ? "screenshot.png" : rest[at]!.slice("--output=".length) || rest[at + 1] || ""
+    return touches("axe", output, "write", ctx)
+  },
+
+  // The dev-server supervisor on PATH. A repository's own `bin/dev` is another program.
+  dev: (cmdInfo) => {
+    if (cmdInfo.path !== undefined && expandTilde(cmdInfo.path) !== expandTilde("~/.local/bin/dev")) return unknown("dev")
+    const sub = cmdInfo.args[1] ?? "status"
+    return ["status", "logs", "log", "which", "help", "--help"].includes(sub) ? allow(`dev: ${sub}`) : unknown("dev")
+  },
+
+  // tmux reads. A word ending in `;` starts another tmux command, and a
+  // `#(...)` in a format runs a shell command, so formats may hold only plain
+  // `#{name}` fields.
+  tmux: (cmdInfo, ctx) => {
+    const args = cmdInfo.args.slice(1)
+    if (args.length === 1 && args[0] === "-V") return allow("tmux: version")
+    const unsafe = args.some((a) => opaque(a, ctx) || a.includes("$(") || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
+    if (unsafe) return unknown("tmux")
+    while (args[0]?.startsWith("-")) {
+      if (!/^-[LS]/.test(args[0])) return unknown("tmux")
+      args.splice(0, args[0].length === 2 ? 2 : 1)
+    }
+    const [sub, ...rest] = args
+    if (sub === undefined || !TMUX_READS.has(sub)) return unknown("tmux")
+    if (TMUX_NEEDS_PRINT.has(sub) && (!rest.some((a) => /^-[aeJNqCv]*p/.test(a)) || rest.some((a) => /^-[A-Za-z]*I/.test(a)))) return unknown("tmux")
+    return allow(`tmux: ${sub}`)
+  },
+
+  PlistBuddy: (cmdInfo, ctx) => {
+    const args = cmdInfo.args.slice(1)
+    const files: string[] = []
+    let prints = 0
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!
+      if (arg === "-x") continue
+      if (arg === "-c") {
+        if (!/^print(?:\s|$)/i.test(args[++i] ?? "")) return unknown("PlistBuddy")
+        prints++
+      } else if (arg.startsWith("-") || opaque(arg, ctx) || /\s-/.test(arg)) return unknown("PlistBuddy")
+      else files.push(arg)
+    }
+    if (prints === 0 || files.length !== 1) return unknown("PlistBuddy")
+    return touches("PlistBuddy", files[0]!, "read", ctx)
+  },
+
+  // Makes a new empty file or folder and refuses a path that exists. Its
+  // templates, and the `-p`/`--tmpdir` folder, are paths it writes.
+  mktemp: (cmdInfo, ctx) => {
+    const args = cmdInfo.args.slice(1)
+    if (!ctx.scope.tmpdirTrusted || cmdInfo.assigns.length > 0) return unknown("mktemp")   // TMPDIR could be any folder
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!
+      const folder = arg.match(/^(?:--tmpdir(?:=|$)|-[dqu]*p)(.*)$/)
+      const prefix = /^-[dqu]*t$/.test(arg)
+      if (prefix && !/^[\w.-]*$/.test(args[++i] ?? "")) return unknown("mktemp")
+      if (prefix || /^(?:-[dqu]+|--(?:directory|quiet|dry-run))$/.test(arg)) continue
+      if (!folder && arg.startsWith("-")) return unknown("mktemp")
+      const dir = folder && (folder[1] || (arg.startsWith("--") ? "" : args[++i] ?? ""))
+      if (dir === "") continue   // --tmpdir alone: the usual temp folder
+      const result = touches("mktemp", dir ? `${dir.replace(/\/+$/, "")}/tmp.X` : arg, "write", ctx)
+      if (result.decision !== "allow") return result
+    }
+    return allow("mktemp: new temp file")
+  },
+
   // Starting, stopping and deleting the virtual machine stay unknown.
   colima: (cmdInfo) => {
     const reads = new Set(["list", "ls", "status", "version", "help", "--help", "-h"])
@@ -601,6 +770,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     const takesValue = new Set("abCDEFfGIJjKmMNnOPRrSstVwYZz")
     const args = cmdInfo.args
     const paths: string[] = []
+    const options = new Set<string>()
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
       if (!arg.startsWith("-") || arg === "-") {
@@ -609,17 +779,22 @@ export const INSPECTORS: Record<string, Inspector> = {
       }
       for (let j = 1; j < arg.length; j++) {
         const option = arg[j]!
+        options.add(option)
         if (!takesValue.has(option)) continue
         const value = j + 1 < arg.length ? arg.slice(j + 1) : args[++i]
         if ((option === "f" || option === "s") && value !== undefined) paths.push(value)
         break
       }
     }
+    // -l prints a fingerprint and -F looks a host up; -R and -H rewrite
+    // ~/.ssh/known_hosts when no file is named.
+    const reads = (options.has("l") || options.has("F")) && [...options].every((o) => "lFfvE".includes(o))
+    if ((options.has("R") || options.has("H")) && !options.has("f")) paths.push("~/.ssh/known_hosts")
     for (const path of paths) {
       if (ctx.strictPlaceholders && path.includes("$")) {
         return { decision: "prompt", reason: `ssh-keygen: key path held in a variable`, message: `"ssh-keygen" key file is held in a variable hall-pass cannot read (${path})`, unreadable: true }
       }
-      const decision = checkFilePath(path, "write", ctx.config)
+      const decision = checkFilePath(path, reads ? "read" : "write", ctx.config)
       if (!decision.allowed) {
         return { decision: "prompt", reason: `path-blocked: ssh-keygen ${decision.reason}`, message: `"ssh-keygen" targets ${decision.reason}`, hard: true }
       }
@@ -822,7 +997,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   op: (cmdInfo, ctx) => {
     const args = cmdInfo.args
     const { readable_references, readable_vaults } = ctx.config.op
-    if (opHelp(args)) return allow("op: help")
+    if (opHelp(args, ctx)) return allow("op: help")
 
     const reference = opRead(args)
     if (reference !== null && readable_references.includes(reference)) {
@@ -1688,6 +1863,29 @@ export function readShellOptions(args: string[]): { script: string } | { file: s
   return inline ? { script: "" } : { file: "" }
 }
 
+/** `bash -n` with nothing but flags that leave -n in force. Not -i: an interactive bash ignores -n and runs its input. */
+function onlyChecksSyntax(args: string[]): boolean {
+  const flags = args.slice(1)
+  return flags.every((a) => /^-[nevux]+$/.test(a)) && flags.some((a) => a.includes("n"))
+}
+
+/**
+ * True when a shell at the end of a pipe does not run what the pipe sends: it
+ * only checks syntax, or it runs a script file and the pipe is that script's
+ * input. The file has to be there, a regular file from every directory the
+ * line could be in: `/dev/stdin` and `<(cat)` are the pipe itself.
+ */
+export function ignoresPipedInput(cmdInfo: CommandInfo, scope: Scope): boolean {
+  if (!["sh", "bash", "zsh"].includes(cmdInfo.name)) return false
+  if (onlyChecksSyntax(cmdInfo.args)) return true
+  const run = readShellOptions(cmdInfo.args)
+  if (run === "unclear" || !("file" in run) || !run.file || run.file.includes("<")) return false
+  const landings = landingsIn(run.file, scope)
+  return landings !== null && landings.every((path) => {
+    try { return lstatSync(path).isFile() && !/^\/(?:dev|proc)\//.test(path) } catch { return false }
+  })
+}
+
 /**
  * Inspector for sh/bash/zsh -c 'script'.
  * Parses the inline script with shfmt and evaluates each sub-command
@@ -1696,6 +1894,8 @@ export function readShellOptions(args: string[]): { script: string } | { file: s
 function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   const shell = cmdInfo.name
   const asks = prompt(`${shell}: script execution`, `Running "${shell}" with a script file`)
+
+  if (onlyChecksSyntax(cmdInfo.args)) return allow(`${shell}: syntax check`)
 
   const run = readShellOptions(cmdInfo.args)
   if (run === "unclear") {

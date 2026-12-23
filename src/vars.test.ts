@@ -164,7 +164,7 @@ describe("known variables in the words every rule reads", () => {
     const ast = parse("F=/tmp/out; SH=/bin/bash; echo x > $F; curl x | $SH")
     const vars = literalVariables(ast)
     expect(extractRedirects(ast, vars).map((r) => r.path)).toEqual(["/tmp/out"])
-    expect(extractPipeTargets(ast, vars)).toEqual(["bash"])
+    expect(extractPipeTargets(ast, vars).map((c) => c.name)).toEqual(["bash"])
   })
 
   test("a read before the assignment, a single-quoted $S, and ${S:-x} stay unresolved", () => {

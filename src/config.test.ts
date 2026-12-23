@@ -117,6 +117,16 @@ protected = ["**/my-secret"]
     expect((await loadConfig()).paths.exempt_tracked_source_code).toEqual(["**/credentials*"]);
   });
 
+  test("public files in ~/.ssh are readable until the user lists the pattern", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "nonexistent.toml");
+    expect((await loadConfig()).paths.exempt_public_ssh).toEqual([resolve(homedir(), ".ssh/**"), "**/*id_rsa*"]);
+
+    const configPath = resolve(tmpDir, "config.toml");
+    await Bun.write(configPath, `[paths]\nprotected = ["~/.ssh/**"]\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).paths.exempt_public_ssh).toEqual(["**/*id_rsa*"]);
+  });
+
   test("expands ~ in paths", async () => {
     const configPath = resolve(tmpDir, "config.toml");
     await Bun.write(

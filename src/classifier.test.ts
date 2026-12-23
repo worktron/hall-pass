@@ -44,7 +44,7 @@ const JUDGMENT_CALLS: Array<[string, string]> = [
   ["ssh host uptime", "ssh: remote access"],
   ["bash ./deploy.sh", "bash: script execution"],
   ["source ./env.sh", "source: executes arbitrary scripts"],
-  ["while IFS= read -r l; do echo \"$l\"; done < list.txt", "dangerous env: IFS"],
+  ["IFS=/ echo hi", "dangerous env: IFS"],
   ["git reset --hard HEAD~1", "git: destructive subcommand reset"],
   ["git branch -D old-feature", "git: branch -D"],
   ["git rebase main", "git: rebase to protected branch main"],

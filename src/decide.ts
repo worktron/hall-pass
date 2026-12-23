@@ -19,6 +19,7 @@ import { checkFilePath } from "./paths.ts"
 import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
 import { PIPE_SHELLS } from "./safelist.ts"
+import { ignoresPipedInput } from "./inspectors.ts"
 import { literalVariables } from "./vars.ts"
 import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
@@ -293,8 +294,10 @@ export async function decide(
   }
 
   // Pipe target inspection — genuine `curl | bash`, NOT `&&`/`||` chains.
-  for (const name of extractPipeTargets(ast, known)) {
-    if (PIPE_SHELLS.has(name)) {
+  const scope = scopeOf(root, ast, commandInfos, command, landingEvals)
+  for (const target of extractPipeTargets(ast, known)) {
+    const { name } = target
+    if (PIPE_SHELLS.has(name) && !ignoresPipedInput(target, scope)) {
       debug("pipe-target", { name })
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `pipe to ${name}`, layer: "pipe-target" })
       return hardStop(`pipe to ${name}`, `Piping into "${name}" executes arbitrary piped content as code`)
@@ -346,7 +349,6 @@ export async function decide(
   }
 
   // -- Per-command evaluation --
-  const scope = scopeOf(root, ast, commandInfos, command, landingEvals)
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
@@ -423,9 +425,11 @@ function evaluateWithValues(cmdInfo: CommandInfo, values: PossibleValues, ctx: E
   let judgment: EvalResult | null = null
   for (const variant of variants) {
     const result = strictCtx.evaluate(variant)
+    // Allowed as written, unknown with a value its variable could hold: unknown.
+    if (result.decision === "pass" && result.form && asWritten.decision === "allow") judgment ??= result
     if (result.decision !== "prompt") continue
     if (result.hard) return result
-    if (result.unreadable) judgment ??= result
+    if (result.unreadable && judgment?.decision !== "prompt") judgment = result
   }
   return judgment ?? asWritten
 }
