@@ -32,12 +32,13 @@ const opaque = (word: string, ctx: EvalContext): boolean =>
 /**
  * True for a word the command may get as other words than the ones judged: a
  * brace list (`{-j,~/.ssh/config}`), a wildcard that could match a file named
- * like an option, or a variable's value that splits into one (`5 -j x`). The
+ * like an option, or a variable's value that splits into one (`5 -j x`,
+ * `-j x`). The
  * parser keeps each whole. Every rule below that tells one form of a command
  * from another asks this of all its words first.
  */
 const splits = (word: string): boolean =>
-  /\{[^]*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^(?:-[^]*)?[*?[]/.test(word) || /\s-/.test(word)
+  /\{[^]*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^(?:-[^]*)?[*?[]/.test(word) || /\s-|^-\S*\s/.test(word)
 
 /**
  * A command that is safe but for one file it reads or writes: allowed unless
@@ -644,7 +645,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     const unsafe = args.some((a) => opaque(a, ctx) || splits(a) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
     if (unsafe) return unknown("tmux")
     while (args[0]?.startsWith("-")) {
-      if (!/^-[LS]/.test(args[0])) return unknown("tmux")
+      if (!/^-[LS]/.test(args[0]) || /\s/.test(args[0].length === 2 ? args[1] ?? "" : args[0])) return unknown("tmux")
       args.splice(0, args[0].length === 2 ? 2 : 1)
     }
     const [sub, ...rest] = args
