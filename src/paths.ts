@@ -143,6 +143,19 @@ function getOperationType(commandName: string): "read" | "write" | "delete" {
   return "write"
 }
 
+/** xxd options whose value is the next word, so not a file. */
+const XXD_VALUE_OPTIONS = /^-(?:c|cols|g|groupsize|l|len|n|name|o|s|seek|R)$/
+
+/** The words of a reading command that name a file it writes: `xxd in out`, `less -o log in`. */
+function writtenWords(name: string, args: string[]): Set<number> {
+  const written = args.flatMap((_, i) => (name === "less" && /^-(?:[a-zA-Z]*[oO]|-(?:log-file|LOG-FILE))$/.test(args[i - 1] ?? "") ? [i] : []))
+  if (name === "xxd") {
+    const files = args.flatMap((arg, i) => (arg.startsWith("-") && arg !== "-") || XXD_VALUE_OPTIONS.test(args[i - 1] ?? "") ? [] : [i])
+    written.push(...files.slice(1))
+  }
+  return new Set(written)
+}
+
 /**
  * What xargs adds to its command's words at run time (the xargs inspector),
  * as a value nobody can read. A file command reading it was always allowed
@@ -164,14 +177,15 @@ export function checkCommandPaths(
   const operation = getOperationType(commandInfo.name)
   // args[0] is the command name itself, skip it
   const args = commandInfo.args.slice(1)
+  const written = writtenWords(commandInfo.name, args)
   let unknown: string | undefined
 
-  for (const arg of args) {
+  for (const [i, arg] of args.entries()) {
     if (arg.startsWith("-")) continue // skip flags
     if (strict && arg.replaceAll(XARGS_INPUT, "").includes("$")) unknown ??= arg
     if (!looksLikePath(arg)) continue
 
-    const decision = checkFilePath(arg, operation, config)
+    const decision = checkFilePath(arg, written.has(i) ? "write" : operation, config)
     if (!decision.allowed) return decision
   }
 

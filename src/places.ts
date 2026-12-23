@@ -33,6 +33,8 @@ export interface Scope {
   places: string[] | null
   /** True when `$TMPDIR` is the hook's own TMPDIR: nothing in the script, or around it, can have set it. */
   tmpdirTrusted: boolean
+  /** True when nothing in the script, or around it, can have set the program `man` pages with (MANPAGER, PAGER), other than to `cat`. */
+  pagerTrusted: boolean
   /**
    * Where metamax lives (the hook's own METAMAX_HOME), when nothing in the
    * script, or around it, can have changed the variable; null otherwise or
@@ -43,7 +45,7 @@ export interface Scope {
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
 }
 
 /**
@@ -83,6 +85,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
   return {
     places: placesOf(outer.places, ast, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
+    pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
   }
 }

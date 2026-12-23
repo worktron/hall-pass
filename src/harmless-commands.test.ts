@@ -23,6 +23,8 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "man ls | col -b",
       "man -P cat git-config",
       "man 5 sudoers",
+      "MANPAGER=cat man ls | col -b",
+      "export PAGER=cat; man ls",
       "xcrun simctl list devices",
       "xcrun simctl get_app_container booted a.b data",
       "xcrun simctl io booted screenshot $TMPDIR/x.png",
@@ -45,6 +47,9 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "MANPAGER='sh -c id' man ls",
       "man ~/.ssh/id_ed25519",
       "man ./x",
+      "export MANPAGER='sh -c id'; man ls",
+      "export PAGER='sh -c id' && man ls",
+      "PAGER=cat; PAGER=$X; export PAGER; man ls",
       "xcrun simctl boot x",
       "xcrun simctl erase all",
       "xcrun simctl spawn booted sh",
@@ -276,6 +281,7 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "head -3 $HOME/.ssh/known_hosts.old",
       "cat ~/.ssh/config",
       "cat ~/.ssh/fleet.config",
+      "xxd -l 16 ~/.ssh/known_hosts",
     ],
     reviewed: [],
     stopped: [
@@ -295,6 +301,10 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "echo k >> ~/.ssh/authorized_keys",
       "echo k >> ~/.ssh/known_hosts",
       "touch ~/.ssh/config",
+      "xxd in ~/.ssh/config",
+      "xxd -r -p in ~/.ssh/config",
+      "less -O ~/.ssh/config in",
+      "ssh-keygen -F h -R h -f ~/.ssh/known_hosts",
       "tee ~/.ssh/config",
       "sed -i '' s/a/b/ ~/.ssh/config",
       "chmod 600 ~/.ssh/config",
@@ -313,10 +323,23 @@ const inPlace = (line: string) => line.replace(/\bSIM\b/g, SIM).replace(/\bPHONE
 
 const judged = new Map<string, Judgment>()
 
+/** What the hook, started in the project with its own home and temp folder, does with each line. */
+async function judge(lines: string[], firstOnPath = join(home, ".local/bin")): Promise<Judgment[]> {
+  const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, "judge-lines.ts")], {
+    cwd: project,
+    env: { PATH: `${firstOnPath}:${process.env.PATH}`, HOME: home, TMPDIR: temp },
+    stdin: new Response(JSON.stringify({ cwd: project, lines: lines.map(inPlace) })),
+    stdout: "pipe",
+    stderr: "inherit",
+  })
+  return (await new Response(proc.stdout).json()) as Judgment[]
+}
+
 beforeAll(async () => {
-  for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere")]) mkdirSync(folder, { recursive: true })
+  for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere"), join(home, ".local/bin"), join(project, "bin")]) mkdirSync(folder, { recursive: true })
   for (const name of ["id_ed25519", "id_ed25519.pub", "known_hosts", "config"]) writeFileSync(join(home, ".ssh", name), "")
   symlinkSync("id_ed25519", join(home, ".ssh", "linked.pub"))
+  for (const folder of [join(home, ".local/bin"), join(project, "bin")]) writeFileSync(join(folder, "dev"), "#!/bin/sh\n", { mode: 0o755 })
   writeFileSync(join(project, "s.sh"), "cat\n")
   writeFileSync(join(project, ".env"), "A=1\n")
   symlinkSync(".env", join(project, "linked"))
@@ -324,20 +347,17 @@ beforeAll(async () => {
   symlinkSync(join(home, ".ssh"), join(project, "sshlink"))
 
   const lines = TICKETS.flatMap((t) => [...t.allowed, ...t.reviewed, ...t.stopped])
-  const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, "judge-lines.ts")], {
-    cwd: project,
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: temp },
-    stdin: new Response(JSON.stringify({ cwd: project, lines: lines.map(inPlace) })),
-    stdout: "pipe",
-    stderr: "inherit",
-  })
-  const answers = (await new Response(proc.stdout).json()) as Judgment[]
+  const answers = await judge(lines)
   lines.forEach((line, i) => judged.set(line, answers[i]!))
 })
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true })
   rmSync(temp, { recursive: true, force: true })
+})
+
+test("dev is reviewed when a repository's own bin/dev comes first on the hook's PATH", async () => {
+  expect(await judge(["dev status", "~/.local/bin/dev status"], join(project, "bin"))).toEqual(["reviewed", "allowed"])
 })
 
 for (const ticket of TICKETS) {

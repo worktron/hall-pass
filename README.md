@@ -29,7 +29,7 @@ Some commands are known by what they are asked to do, because one form reads and
 
 | Auto-approved | Left to review, or a hard stop |
 |---|---|
-| `man <page>`, `man -P cat` | `man -P <program>`, `man ./file` |
+| `man <page>`, `man -P cat` | `man -P <program>` or a pager the line sets, `man ./file` |
 | `simctl list`, `get_app_container`, `io … screenshot <file>` | `simctl boot`, `erase`, `spawn`, … |
 | `devicectl list` | `devicectl device …` |
 | `axe` screen reads, taps and typing when `--udid` is a simulator on this Mac | the same on a phone, or a device the line does not name |

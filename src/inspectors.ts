@@ -559,8 +559,9 @@ export const INSPECTORS: Record<string, Inspector> = {
   },
 
   // man runs whatever -P names, and prints any file given as a path.
-  man: (cmdInfo) => {
+  man: (cmdInfo, ctx) => {
     const pagers = new Set(["MANPAGER", "PAGER"])
+    if (!ctx.scope.pagerTrusted) return unknown("man")
     if (cmdInfo.assigns.some((a) => a.name !== "MANWIDTH" && !(pagers.has(a.name) && a.value === "cat"))) return unknown("man")
     const rest = cmdInfo.args.slice(1)
     const plain = rest.every((a, i) => /^-[afkwh]+$/.test(a) || (a === "-P" && rest[i + 1] === "cat") || /^[\w][\w.+:@-]*$/.test(a))
@@ -610,9 +611,11 @@ export const INSPECTORS: Record<string, Inspector> = {
     return touches("axe", output, "write", ctx)
   },
 
-  // The dev-server supervisor on PATH. A repository's own `bin/dev` is another program.
+  // The dev-server supervisor. A repository's own `bin/dev` is another
+  // program, also when that folder comes first on the hook's PATH.
   dev: (cmdInfo) => {
-    if (cmdInfo.path !== undefined && expandTilde(cmdInfo.path) !== expandTilde("~/.local/bin/dev")) return unknown("dev")
+    const program = cmdInfo.path ?? Bun.which("dev")
+    if (program !== null && expandTilde(program) !== expandTilde("~/.local/bin/dev")) return unknown("dev")
     const sub = cmdInfo.args[1] ?? "status"
     return ["status", "logs", "log", "which", "help", "--help"].includes(sub) ? allow(`dev: ${sub}`) : unknown("dev")
   },
