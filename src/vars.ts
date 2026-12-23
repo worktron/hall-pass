@@ -308,11 +308,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const name = commandName(n, isPath)
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
-        else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) {
-          // `read -a a`, `printf -v 'a[0]'`, `mapfile a`: any name a writer is given.
-          for (const arg of args) arrays.add((literalText(arg) ?? "").match(/^(?:-\w)?([A-Za-z_]\w*)/)?.[1] ?? "")
-          writerArgs(args)
-        }
+        else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
         else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
         else if (DECLARATIONS.has(name)) {
           // As for a DeclClause below.
@@ -352,7 +348,6 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         // coproc NAME makes NAME an array of file descriptors.
         const word = n.Name as Node | undefined
         const name = word ? literalText(word) : ""
-        if (name) arrays.add(name)
         if (name === null) scan.unbounded = true
         else if (name) scan.doubted.add(name)
         break
@@ -388,7 +383,9 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   }
 
   walk(ast)
-  if ([...givenExpanded].some((name) => arrays.has(name) || isShellManaged(name))) scan.unbounded = true
+  // Nothing makes a variable an array without naming it in one of these.
+  const mayBeArray = (name: string) => arrays.has(name) || scan.doubted.has(name) || isShellManaged(name) || scan.writerText.some((text) => text.includes(name))
+  if ([...givenExpanded].some(mayBeArray)) scan.unbounded = true
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
   if (scan.landingEnds.length > 0 && dropped(scan, "METAMAX_HOME", true)) scan.unbounded = true
