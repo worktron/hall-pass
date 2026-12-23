@@ -30,20 +30,28 @@ const opaque = (word: string, ctx: EvalContext): boolean =>
   word.includes("$") && (ctx.strictPlaceholders === true || ctx.nested === true)
 
 /**
- * True for a word the shell may turn into other words before the command gets
- * them: a brace list (`{-j,~/.ssh/config}`), or a wildcard that could match a
- * file named like an option. The parser keeps such a word whole.
+ * True for a word the command may get as other words than the ones judged: a
+ * brace list (`{-j,~/.ssh/config}`), a wildcard that could match a file named
+ * like an option, or a variable's value that splits into one (`5 -j x`). The
+ * parser keeps each whole. Every rule below that tells one form of a command
+ * from another asks this of all its words first.
  */
-const expands = (word: string): boolean =>
-  /\{.*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^-?[*?[]/.test(word)
+const splits = (word: string): boolean =>
+  /\{[^]*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^(?:-[^]*)?[*?[]/.test(word) || /\s-/.test(word)
 
 /**
  * A command that is safe but for one file it reads or writes: allowed unless
  * that file is protected, from every directory the line could be in. A path
  * nobody can place is unknown; one held in a variable is judged by each value
- * the variable could hold (evaluateWithValues in decide.ts).
+ * the variable could hold (evaluateWithValues in decide.ts). A name with a
+ * space in it is judged whole and in pieces, since an unquoted variable
+ * reaches the command as the pieces.
  */
 function touches(name: string, path: string, operation: "read" | "write", ctx: EvalContext): EvalResult {
+  for (const piece of /\s/.test(path) ? path.split(/\s+/).filter(Boolean) : []) {
+    const result = touches(name, piece, operation, ctx)
+    if (result.decision !== "allow") return result
+  }
   if (/^[^/]*:\/\//.test(path)) return unknown(name)
   const landings = landingsIn(path, ctx.scope)
   if (!landings) return /^[^$]*(?:\$\w+[^$]*)+$/.test(path) && !opaque(path, ctx) ? allow(`${name}: a file held in a variable`) : unknown(name)
@@ -310,7 +318,7 @@ function opExpands(args: string[]): boolean {
 function opHelp(args: string[], ctx: EvalContext): boolean {
   const rest = args.slice(1)
   const help = rest.filter((a) => a === "-h" || a === "--help")
-  return help.length === 1 && rest.every((a) => a === help[0] || !(a.startsWith("-") || a.includes("$(") || opaque(a, ctx) || /\s-|--/.test(a)))
+  return help.length === 1 && rest.every((a) => a === help[0] || !(a.startsWith("-") || a.includes("$(") || opaque(a, ctx) || splits(a) || a.includes("--")))
 }
 
 /** pkill and killall: a judgment call, unless the words only list signals or ask for help. */
@@ -577,7 +585,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   },
 
   simctl: (cmdInfo, ctx) => {
-    if (cmdInfo.args.some(expands)) return unknown("simctl")
+    if (cmdInfo.args.some(splits)) return unknown("simctl")
     const [sub, device, operation, ...rest] = cmdInfo.args.slice(1)
     if (sub === "list" || sub === "help" || sub === "get_app_container") return allow(`simctl: ${sub}`)
     if (sub !== "io" || operation !== "screenshot" || device === undefined || /\s/.test(device)) return unknown("simctl")
@@ -588,10 +596,9 @@ export const INSPECTORS: Record<string, Inspector> = {
   devicectl: (cmdInfo, ctx) => {
     const [sub, ...rest] = cmdInfo.args.slice(1)
     if (sub === "help" || (cmdInfo.args.length === 2 && (sub === "--help" || sub === "-h" || sub === "--version"))) return allow("devicectl: help")
-    if (sub !== "list") return unknown("devicectl")
+    if (sub !== "list" || rest.some((a) => opaque(a, ctx) || splits(a))) return unknown("devicectl")
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!
-      if (opaque(arg, ctx) || expands(arg)) return unknown("devicectl")
       const output = arg.match(/^(?:-j|-l|--json-output|--log-output)(?:=(.*))?$/)
       if (output) {
         const result = touches("devicectl", output[1] ?? rest[++i] ?? "", "write", ctx)
@@ -611,7 +618,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (["--help", "-h", "--version", "help"].includes(sub)) return allow("axe: help")
     if (/^[a-z-]+$/.test(sub) && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) return allow("axe: help")
     if (sub === "list-simulators" || sub === "list-devices" || sub === "doctor") return allow(`axe: ${sub}`)
-    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || expands(a) || a.includes("$(") || /(?:^|\s)--(?:agent|file)(?:[=\s]|$)|\s--(?:udid|output)/.test(a))) return unknown("axe")
+    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || splits(a) || a.includes("$(") || /^--(?:agent|file)(?:=|$)/.test(a))) return unknown("axe")
     const devices = rest.flatMap((a, i) => a === "--udid" ? [rest[i + 1] ?? ""] : a.startsWith("--udid=") ? [a.slice("--udid=".length)] : [])
     if (devices.length !== 1 || !(devices[0]!.includes("$") || isSimulator(devices[0]!))) return unknown("axe")
     if (sub !== "screenshot") return allow(`axe: ${sub} on a simulator`)
@@ -634,7 +641,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   tmux: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
     if (args.length === 1 && args[0] === "-V") return allow("tmux: version")
-    const unsafe = args.some((a) => opaque(a, ctx) || expands(a) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
+    const unsafe = args.some((a) => opaque(a, ctx) || splits(a) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
     if (unsafe) return unknown("tmux")
     while (args[0]?.startsWith("-")) {
       if (!/^-[LS]/.test(args[0])) return unknown("tmux")
@@ -648,6 +655,7 @@ export const INSPECTORS: Record<string, Inspector> = {
 
   PlistBuddy: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
+    if (args.some((a) => opaque(a, ctx) || splits(a))) return unknown("PlistBuddy")
     const files: string[] = []
     let prints = 0
     for (let i = 0; i < args.length; i++) {
@@ -656,7 +664,7 @@ export const INSPECTORS: Record<string, Inspector> = {
       if (arg === "-c") {
         if (!/^print(?:\s|$)/i.test(args[++i] ?? "")) return unknown("PlistBuddy")
         prints++
-      } else if (arg.startsWith("-") || opaque(arg, ctx) || expands(arg) || /\s-/.test(arg)) return unknown("PlistBuddy")
+      } else if (arg.startsWith("-")) return unknown("PlistBuddy")
       else files.push(arg)
     }
     if (prints === 0 || files.length !== 1) return unknown("PlistBuddy")
@@ -668,6 +676,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   mktemp: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
     if (!ctx.scope.tmpdirTrusted || cmdInfo.assigns.length > 0) return unknown("mktemp")   // TMPDIR could be any folder
+    if (args.some((a) => splits(a) || /\s/.test(a))) return unknown("mktemp")
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!
       const folder = arg.match(/^(?:--tmpdir(?:=|$)|-[dqu]*p)(.*)$/)

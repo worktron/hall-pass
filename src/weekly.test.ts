@@ -32,8 +32,8 @@ function fixture(): AuditEntry[] {
   // Last week: 10 calls, 1 prompt (ran), 2 unknown-pipeline passes, 1 native prompt.
   const lastPrompt = decision(at(10 * DAY), "prompt", "op: read")
   add(lastPrompt, completed(lastPrompt, at(10 * DAY - 1000)))
-  add(decision(at(9 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl list | cat" }))
-  add(decision(at(9 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl list | cat" }))
+  add(decision(at(9 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl boot x | cat" }))
+  add(decision(at(9 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl boot x | cat" }))
   for (let i = 0; i < 7; i++) add(decision(at(8 * DAY), "allow", "all commands safe"))
   add(nativePrompt(at(8 * DAY)))
   // Exactly on last week's start: in last week.
@@ -52,9 +52,9 @@ function fixture(): AuditEntry[] {
   const d1 = decision(at(2 * DAY), "pass", "deferred: bash: script execution")
   add(d1, completed(d1, at(2 * DAY - 1000)))
   add(decision(at(2 * DAY), "pass", "deferred: bash: script execution"))
-  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl list | cat", mode: "auto" }))
-  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl list | cat", mode: "auto" }))
-  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "axe tap && tmux ls" }))
+  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl boot x | cat", mode: "auto" }))
+  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "xcrun simctl boot x | cat", mode: "auto" }))
+  add(decision(at(1 * DAY), "pass", "unknown commands in pipeline", { input: "axe tap && tmux kill-server" }))
   add(decision(at(1 * DAY), "feedback", "use jq"))
   for (let i = 0; i < 9; i++) add(decision(at(1 * DAY), "allow", "all commands safe"))
   add(nativePrompt(at(1 * DAY)), nativePrompt(at(1 * DAY)))
@@ -155,8 +155,8 @@ describe("weekOf", () => {
   test("groups unknown-pipeline lines by input and mode, with how often each was recorded", () => {
     const lines = thisWeek.unknownLines.map((l) => [l.input, l.mode, l.count])
     expect(lines).toEqual([
-      ["xcrun simctl list | cat", "auto", 2],
-      ["axe tap && tmux ls", "default", 1],
+      ["xcrun simctl boot x | cat", "auto", 2],
+      ["axe tap && tmux kill-server", "default", 1],
     ])
   })
 
@@ -168,13 +168,13 @@ describe("weekOf", () => {
 
 describe("unknownNames", () => {
   const lines = [
-    { input: "xcrun simctl list | cat", mode: "auto", count: 2 },
-    { input: "axe tap && tmux ls", mode: "default", count: 1 },
+    { input: "xcrun simctl boot x | cat", mode: "auto", count: 2 },
+    { input: "axe tap && tmux kill-server", mode: "default", count: 1 },
     { input: "now-safelisted | cat", mode: "default", count: 4 },
   ]
   const replayed: Record<string, Replayed> = {
-    "xcrun simctl list | cat": { stillUnknown: true, unknown: ["xcrun"] },
-    "axe tap && tmux ls": { stillUnknown: true, unknown: ["axe", "tmux"] },
+    "xcrun simctl boot x | cat": { stillUnknown: true, unknown: ["xcrun"] },
+    "axe tap && tmux kill-server": { stillUnknown: true, unknown: ["axe", "tmux"] },
     "now-safelisted | cat": { stillUnknown: false, unknown: [] },
   }
 
