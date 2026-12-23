@@ -140,10 +140,10 @@ test("every form that makes bash evaluate arithmetic can write a variable the te
     "[[ -v a[X] ]]", "[[ -v $P ]]", "test -v 'a[X]'", "[ -v 'a[X]' ]", "unset 'a[X]'", "read 'a[X]'", "printf -v 'a[X]' 1",
     "builtin let X", "command let X", ": {q[X]}>/dev/null", "declare 'a[X]=1'", "declare -a 'a=([X]=1)'", "declare -a a='([X]=1)'", "V='([X]=1)'; declare -a a=\"$V\"", "builtin declare -a 'a=([X]=1)'",
     "a=(); declare a=\"$V\"", "a[0]=1; export a=\"$V\"", "read -a a; declare a=\"$V\"", "mapfile a; declare a=\"$V\"", "a=(); declare a='([X]=1)'",
-    "coproc a { :; }; declare a=\"$V\"", "declare DIRSTACK=\"$V\"", "export 'a[X]=1'", "printf '-va[X]' 1", "P='$((X))'; : ${P@P}",
+    "coproc a { :; }; declare a=\"$V\"", "printf -v 'a[0]' 1; declare a=\"$V\"", "printf '-va[0]' 1; declare a=\"$V\"", "read 'a[0]'; declare a=\"$V\"", "declare DIRSTACK=\"$V\"", "export 'a[X]=1'", "printf '-va[X]' 1", "P='$((X))'; : ${P@P}",
   ]
   expect(forms.filter((form) => !writesUnnamed(parse(form)))).toEqual([])
-  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]", "read -p 'Continue? [y/N] ' a", ": ${X@Q}", "export CFLAGS=-march=native", "export PATH=$PATH:/x", "a=(x y); export B=1"]
+  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]", "read -p 'Continue? [y/N] ' a", ": ${X@Q}", "export CFLAGS=-march=native", "export PATH=$PATH:/x", "a=(x y); export B=1", "a=(x y); export PATH=$PATH:/x", "read -r a; export B=$a"]
   expect(plain.filter((form) => writesUnnamed(parse(form)))).toEqual([])
 })
 

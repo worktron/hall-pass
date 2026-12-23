@@ -256,14 +256,14 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const reliedOn = new Set<string>()
   const isPath = (word: Node) => pathWord(word, known, reliedOn)
   // `a=(); declare a="$V"`: a declaration may give an array a value that is code.
-  let makesArray = false
-  let expandedValue = false
+  const arrays = new Set<string>()
+  const givenExpanded = new Set<string>()
 
   const countAssign = (assign: Node) => {
     const name = (assign.Name as Node | undefined)?.Value
     if (typeof name !== "string") return
     scan.assigns.set(name, (scan.assigns.get(name) ?? 0) + 1)
-    if (assign.Array || assign.Index) makesArray = true
+    if (assign.Array || assign.Index) arrays.add(name)
   }
 
   /**
@@ -309,7 +309,8 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) {
-          if (name === "mapfile" || name === "readarray" || args.some((arg) => /^-\w*a/.test(literalText(arg) ?? ""))) makesArray = true
+          // `read -a a`, `printf -v 'a[0]'`, `mapfile a`: any name a writer is given.
+          for (const arg of args) arrays.add((literalText(arg) ?? "").match(/^(?:-\w)?([A-Za-z_]\w*)/)?.[1] ?? "")
           writerArgs(args)
         }
         else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
@@ -332,10 +333,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
             if (text !== null) scan.writerText.push(text)
             // A quoted `([X]=1)` is an array when the variable already is one, as
             // some of the shell's own are (DIRSTACK).
-            if (value && text === null) {
-              expandedValue = true
-              if (isShellManaged(String((arg.Name as Node).Value))) makesArray = true
-            }
+            if (value && text === null) givenExpanded.add(String((arg.Name as Node).Value))
             else if (text?.startsWith("(")) scan.unbounded = true
             continue
           }
@@ -354,7 +352,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         // coproc NAME makes NAME an array of file descriptors.
         const word = n.Name as Node | undefined
         const name = word ? literalText(word) : ""
-        makesArray = true
+        if (name) arrays.add(name)
         if (name === null) scan.unbounded = true
         else if (name) scan.doubted.add(name)
         break
@@ -390,7 +388,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   }
 
   walk(ast)
-  if (makesArray && expandedValue) scan.unbounded = true
+  if ([...givenExpanded].some((name) => arrays.has(name) || isShellManaged(name))) scan.unbounded = true
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
   if (scan.landingEnds.length > 0 && dropped(scan, "METAMAX_HOME", true)) scan.unbounded = true
