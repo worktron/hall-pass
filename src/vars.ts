@@ -348,6 +348,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         // coproc NAME makes NAME an array of file descriptors.
         const word = n.Name as Node | undefined
         const name = word ? literalText(word) : ""
+        arrays.add(name || "COPROC")
         if (name === null) scan.unbounded = true
         else if (name) scan.doubted.add(name)
         break
@@ -360,6 +361,8 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
       case "ParamExp": {
         const name = (n.Param as Node | undefined)?.Value
         if (typeof name === "string" && !isPlainRead(n)) scan.doubted.add(name)
+        // `${a[0]:=1}` makes a an array.
+        if (typeof name === "string" && index) arrays.add(name)
         // `${!P}` reads the name in P, its subscript too.
         const applied = n.Exp as Node | undefined
         const asPrompt = applied?.Op === TRANSFORM && literalText(applied.Word as Node) === "P"
@@ -384,7 +387,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
 
   walk(ast)
   // Nothing makes a variable an array without naming it in one of these.
-  const mayBeArray = (name: string) => arrays.has(name) || scan.doubted.has(name) || isShellManaged(name) || scan.writerText.some((text) => text.includes(name))
+  const mayBeArray = (name: string) => arrays.has(name) || isShellManaged(name) || scan.writerText.some((text) => text.includes(name))
   if ([...givenExpanded].some(mayBeArray)) scan.unbounded = true
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
