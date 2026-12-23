@@ -30,15 +30,16 @@ const opaque = (word: string, ctx: EvalContext): boolean =>
   word.includes("$") && (ctx.strictPlaceholders === true || ctx.nested === true)
 
 /**
- * True for a word the command may get as other words than the ones judged: a
- * brace list (`{-j,~/.ssh/config}`), a wildcard that could match a file named
- * like an option, or a variable's value that splits into one (`5 -j x`,
- * `-j x`). The
- * parser keeps each whole. Every rule below that tells one form of a command
- * from another asks this of all its words first.
+ * True when the command may get other words than the ones judged. The parser
+ * keeps each of these whole: a brace list (`{-j,~/.ssh/config}`), a wildcard
+ * that could match a file named like an option, a variable's value that splits
+ * into one (`5 -j x`, `-j x`), an empty value, which the shell drops so the
+ * next word takes its place, and any value once the line changes IFS. Every
+ * rule below that tells one form of a command from another asks this first.
  */
-const splits = (word: string): boolean =>
-  /\{[^]*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^(?:-[^]*)?[*?[]/.test(word) || /\s-|^-\S*\s/.test(word)
+const wordsMayChange = (words: string[], ctx: EvalContext): boolean =>
+  !ctx.scope.splitsOnSpaces || words.some((word) =>
+    /\{[^]*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^(?:-[^]*)?[*?[]/.test(word) || /\s-|^-\S*\s|^\s*$/.test(word))
 
 /**
  * A command that is safe but for one file it reads or writes: allowed unless
@@ -319,7 +320,7 @@ function opExpands(args: string[]): boolean {
 function opHelp(args: string[], ctx: EvalContext): boolean {
   const rest = args.slice(1)
   const help = rest.filter((a) => a === "-h" || a === "--help")
-  return help.length === 1 && rest.every((a) => a === help[0] || !(a.startsWith("-") || a.includes("$(") || opaque(a, ctx) || splits(a) || a.includes("--")))
+  return help.length === 1 && !wordsMayChange(rest, ctx) && rest.every((a) => a === help[0] || !(a.startsWith("-") || a.includes("$(") || opaque(a, ctx) || a.includes("--")))
 }
 
 /** pkill and killall: a judgment call, unless the words only list signals or ask for help. */
@@ -586,7 +587,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   },
 
   simctl: (cmdInfo, ctx) => {
-    if (cmdInfo.args.some(splits)) return unknown("simctl")
+    if (wordsMayChange(cmdInfo.args, ctx)) return unknown("simctl")
     const [sub, device, operation, ...rest] = cmdInfo.args.slice(1)
     if (sub === "list" || sub === "help" || sub === "get_app_container") return allow(`simctl: ${sub}`)
     if (sub !== "io" || operation !== "screenshot" || device === undefined || /\s/.test(device)) return unknown("simctl")
@@ -597,7 +598,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   devicectl: (cmdInfo, ctx) => {
     const [sub, ...rest] = cmdInfo.args.slice(1)
     if (sub === "help" || (cmdInfo.args.length === 2 && (sub === "--help" || sub === "-h" || sub === "--version"))) return allow("devicectl: help")
-    if (sub !== "list" || rest.some((a) => opaque(a, ctx) || splits(a))) return unknown("devicectl")
+    if (sub !== "list" || wordsMayChange(rest, ctx) || rest.some((a) => opaque(a, ctx))) return unknown("devicectl")
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!
       const output = arg.match(/^(?:-j|-l|--json-output|--log-output)(?:=(.*))?$/)
@@ -619,7 +620,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (["--help", "-h", "--version", "help"].includes(sub)) return allow("axe: help")
     if (/^[a-z-]+$/.test(sub) && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) return allow("axe: help")
     if (sub === "list-simulators" || sub === "list-devices" || sub === "doctor") return allow(`axe: ${sub}`)
-    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || splits(a) || a.includes("$(") || /^--(?:agent|file)(?:=|$)/.test(a))) return unknown("axe")
+    if (!AXE_SCREEN_COMMANDS.has(sub) || wordsMayChange(rest, ctx) || rest.some((a) => opaque(a, ctx) || a.includes("$(") || /^--(?:agent|file)(?:=|$)/.test(a))) return unknown("axe")
     const devices = rest.flatMap((a, i) => a === "--udid" ? [rest[i + 1] ?? ""] : a.startsWith("--udid=") ? [a.slice("--udid=".length)] : [])
     if (devices.length !== 1 || !(devices[0]!.includes("$") || isSimulator(devices[0]!))) return unknown("axe")
     if (sub !== "screenshot") return allow(`axe: ${sub} on a simulator`)
@@ -642,7 +643,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   tmux: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
     if (args.length === 1 && args[0] === "-V") return allow("tmux: version")
-    const unsafe = args.some((a) => opaque(a, ctx) || splits(a) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
+    const unsafe = wordsMayChange(args, ctx) || args.some((a) => opaque(a, ctx) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
     if (unsafe) return unknown("tmux")
     while (args[0]?.startsWith("-")) {
       if (!/^-[LS]/.test(args[0]) || /\s/.test(args[0].length === 2 ? args[1] ?? "" : args[0])) return unknown("tmux")
@@ -656,7 +657,7 @@ export const INSPECTORS: Record<string, Inspector> = {
 
   PlistBuddy: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
-    if (args.some((a) => opaque(a, ctx) || splits(a))) return unknown("PlistBuddy")
+    if (wordsMayChange(args, ctx) || args.some((a) => opaque(a, ctx))) return unknown("PlistBuddy")
     const files: string[] = []
     let prints = 0
     for (let i = 0; i < args.length; i++) {
@@ -677,7 +678,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   mktemp: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
     if (!ctx.scope.tmpdirTrusted || cmdInfo.assigns.length > 0) return unknown("mktemp")   // TMPDIR could be any folder
-    if (args.some((a) => splits(a) || /\s/.test(a))) return unknown("mktemp")
+    if (wordsMayChange(args, ctx) || args.some((a) => /\s/.test(a))) return unknown("mktemp")
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!
       const folder = arg.match(/^(?:--tmpdir(?:=|$)|-[dqu]*p)(.*)$/)

@@ -35,6 +35,8 @@ export interface Scope {
   tmpdirTrusted: boolean
   /** True when nothing in the script, or around it, can have set the program `man` pages with (MANPAGER, PAGER), other than to `cat`. */
   pagerTrusted: boolean
+  /** True when nothing in the script, or around it, mentions IFS other than in front of `read`: an unquoted value then splits at spaces and nowhere else. */
+  splitsOnSpaces: boolean
   /**
    * Where metamax lives (the hook's own METAMAX_HOME), when nothing in the
    * script, or around it, can have changed the variable; null otherwise or
@@ -45,7 +47,7 @@ export interface Scope {
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
 }
 
 /**
@@ -86,6 +88,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     places: placesOf(outer.places, ast, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
+    splitsOnSpaces: outer.splitsOnSpaces && !mentions("IFS", ast, text.replace(/\bIFS=(?:\$?'[^']*'|"[^"]*"|[^\s;'"]*)[ \t]+read\b/g, "read")),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
   }
 }
@@ -190,9 +193,13 @@ function leadsWithCd(ast: unknown): boolean {
  * runs a file rather than a command name that could split into `eval`.
  */
 function writesVariable(name: string, ast: unknown, text: string, inherited?: string, landingEvals?: ReadonlySet<object>): boolean {
+  return mentions(name, ast, text) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
+}
+
+/** True when the script names the variable anywhere but in a plain read of it. */
+function mentions(name: string, ast: unknown, text: string): boolean {
   const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
-  if (spellsOtherwise(name, reads, ast)) return true
-  return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
+  return spellsOtherwise(name, reads, ast) || text.replace(reads, "").includes(name)
 }
 
 /**
