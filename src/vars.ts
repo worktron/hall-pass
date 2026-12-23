@@ -211,6 +211,11 @@ export function writesUnnamed(ast: unknown, inherited: ReadonlyMap<string, strin
   return scanWriters(ast, known, landingEvals).unbounded
 }
 
+/** True when the script can write text to a variable whose name it works out, or runs code it works out. */
+export function writesComputedName(ast: unknown, landingEvals: ReadonlySet<object> = NO_EVALS): boolean {
+  return scanWriters(ast, undefined, landingEvals).computed
+}
+
 interface WriterScan {
   /** How many assignments name each variable, anywhere in the script. */
   assigns: Map<string, number>
@@ -220,6 +225,8 @@ interface WriterScan {
   writerText: string[]
   /** The script can write a variable its text does not name. */
   unbounded: boolean
+  /** Some of that is a name or code the script works out (`read ${N}FS`, `eval`), not only arithmetic, which cannot write a word of text. */
+  computed: boolean
   /** Where each of metamax's landing evals ends (metamax-scripts.ts): writers of LANDING_EVAL_WRITES only. */
   landingEnds: number[]
 }
@@ -232,7 +239,7 @@ interface WriterScan {
  * script never writes the METAMAX_HOME it reads.
  */
 export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), landingEvals: ReadonlySet<object> = NO_EVALS): WriterScan {
-  const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false, landingEnds: [] }
+  const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false, computed: false, landingEnds: [] }
   const reliedOn = new Set<string>()
   const isPath = (word: Node) => pathWord(word, known, reliedOn)
 
@@ -251,7 +258,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const writerArgs = (words: Node[]) => {
     for (const word of words) {
       const text = literalText(word)
-      if (text === null || NAME_EXPANSION.test(unquotedText(word))) scan.unbounded = true
+      if (text === null || NAME_EXPANSION.test(unquotedText(word))) scan.unbounded = scan.computed = true
       else scan.writerText.push(text)
     }
   }
@@ -274,7 +281,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         for (const assign of (n.Assigns as Node[] | undefined) ?? []) countAssign(assign)
         const name = commandName(n, isPath)
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
-        if (name === null || EVALUATORS.has(name)) scan.unbounded = true
+        if (name === null || EVALUATORS.has(name)) scan.unbounded = scan.computed = true
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
         else if (DECLARATIONS.has(name)) {
           // -n and -i, as for a DeclClause below.
@@ -299,7 +306,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
           const text = word ? literalText(word) : null
           // `declare $V`, `export S{,}=x` (a brace or glob names more than its text),
           // or -n (nameref) / -i (integer: assignments are arithmetic)
-          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
+          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = scan.computed = true
           else scan.writerText.push(text)
         }
         break

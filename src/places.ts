@@ -26,7 +26,7 @@ import { realpathSync } from "fs"
 import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { writesUnnamed } from "./vars.ts"
+import { writesComputedName, writesUnnamed } from "./vars.ts"
 
 export interface Scope {
   /** Every directory a relative path may be resolved against; null when a directory change cannot be placed. */
@@ -88,7 +88,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     places: placesOf(outer.places, ast, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
-    splitsOnSpaces: outer.splitsOnSpaces && !mentions("IFS", ast, text.replace(/\bIFS=(?:\$?'[^']*'|"[^"]*"|[^\s;'"]*)[ \t]+read\b/g, "read")),
+    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
   }
 }
@@ -193,13 +193,19 @@ function leadsWithCd(ast: unknown): boolean {
  * runs a file rather than a command name that could split into `eval`.
  */
 function writesVariable(name: string, ast: unknown, text: string, inherited?: string, landingEvals?: ReadonlySet<object>): boolean {
-  return mentions(name, ast, text) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
+  const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
+  if (spellsOtherwise(name, reads, ast)) return true
+  return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
 }
 
-/** True when the script names the variable anywhere but in a plain read of it. */
-function mentions(name: string, ast: unknown, text: string): boolean {
-  const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
-  return spellsOtherwise(name, reads, ast) || text.replace(reads, "").includes(name)
+/**
+ * True when the script may change IFS for more than one `read`: it names the
+ * variable more often than `IFS=… read` commands do, or may write a variable
+ * whose name it works out.
+ */
+function changesIfs(ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): boolean {
+  const forRead = commands.filter((c) => c.name === "read" && c.path === undefined).flatMap((c) => c.assigns).filter((a) => a.name === "IFS").length
+  return text.split("IFS").length - 1 !== forRead || spellsOtherwise("IFS", /(?!)/g, ast) || writesComputedName(ast, landingEvals)
 }
 
 /**
