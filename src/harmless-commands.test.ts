@@ -7,8 +7,7 @@
  * shape that is none, HOME and PROJECT the two folders' full paths.
  */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
-import { tmpdir } from "os"
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join, resolve } from "path"
 import type { Judgment } from "./judge-lines.ts"
 
@@ -76,6 +75,13 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "tmux display-message -p '#(id)'",
       "tmux ls -F '#{?x,#(id),}'",
       "tmux -f evil ls",
+      "tmux ls {\\;,run-shell,id}",
+      "tmux ls {\\;,run-shell,'id #{x}'}",
+      "tmux ls -F a* kill-server",
+      "xcrun simctl io {booted,recordVideo} screenshot a.png",
+      "xcrun devicectl list devices {-j,~/.ssh/config}",
+      "xcrun devicectl list devices *",
+      "/usr/libexec/PlistBuddy -c Print {a.plist,-c,Save}",
       "tmux capture-pane",
       "tmux display-message -pI",
       "/usr/libexec/PlistBuddy -c 'Set :a b' a.plist",
@@ -110,6 +116,9 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "P=PHONE; axe tap --id a --udid $P",
       "U=SIM; U=PHONE; axe tap --id a --udid $U",
       "axe describe-ui --udid $U",
+      "axe tap --udid SIM {--udid,PHONE}",
+      "axe screenshot --udid SIM --output a.png --output ~/.ssh/config",
+      "O='a.png --output /tmp/x'; axe screenshot --udid SIM --output $O",
       "axe tap --udid SIM --udid PHONE",
       "X='1 --udid PHONE'; axe tap -x $X --udid SIM",
       "axe type hi",
@@ -321,11 +330,12 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
   },
 ]
 
-// Not under a temp folder, where the copy rule would hold for the project too.
+// One folder for this process. Not under the system's temp folder, where the
+// copy rule would hold for the project too; the hook's TMPDIR is a folder in it.
 const root = resolve(import.meta.dir, "..", "node_modules", ".cache", `hall-pass-harmless-${process.pid}`)
 const home = join(root, "home")
 const project = join(root, "project")
-const temp = realpathSync(mkdtempSync(join(tmpdir(), "hall-pass-harmless-")))
+const temp = join(root, "temp")
 const inPlace = (line: string) => line.replace(/\bSIM\b/g, SIM).replace(/\bPHONE\b/g, PHONE).replace(/(?<!\$)HOME(?=\/)/g, home).replace(/\bPROJECT\b/g, project)
 
 const judged = new Map<string, Judgment>()
@@ -360,7 +370,6 @@ beforeAll(async () => {
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true })
-  rmSync(temp, { recursive: true, force: true })
 })
 
 test("dev is reviewed when a repository's own bin/dev comes first on the hook's PATH", async () => {

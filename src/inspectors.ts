@@ -30,6 +30,14 @@ const opaque = (word: string, ctx: EvalContext): boolean =>
   word.includes("$") && (ctx.strictPlaceholders === true || ctx.nested === true)
 
 /**
+ * True for a word the shell may turn into other words before the command gets
+ * them: a brace list (`{-j,~/.ssh/config}`), or a wildcard that could match a
+ * file named like an option. The parser keeps such a word whole.
+ */
+const expands = (word: string): boolean =>
+  /\{.*(?:,|\.\.)/.test(word.replace(/#\{[a-z_@][\w-]*\}/g, "")) || /^-?[*?[]/.test(word)
+
+/**
  * A command that is safe but for one file it reads or writes: allowed unless
  * that file is protected, from every directory the line could be in. A path
  * nobody can place is unknown; one held in a variable is judged by each value
@@ -569,6 +577,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   },
 
   simctl: (cmdInfo, ctx) => {
+    if (cmdInfo.args.some(expands)) return unknown("simctl")
     const [sub, device, operation, ...rest] = cmdInfo.args.slice(1)
     if (sub === "list" || sub === "help" || sub === "get_app_container") return allow(`simctl: ${sub}`)
     if (sub !== "io" || operation !== "screenshot" || device === undefined || /\s/.test(device)) return unknown("simctl")
@@ -582,7 +591,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (sub !== "list") return unknown("devicectl")
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!
-      if (opaque(arg, ctx)) return unknown("devicectl")
+      if (opaque(arg, ctx) || expands(arg)) return unknown("devicectl")
       const output = arg.match(/^(?:-j|-l|--json-output|--log-output)(?:=(.*))?$/)
       if (output) {
         const result = touches("devicectl", output[1] ?? rest[++i] ?? "", "write", ctx)
@@ -602,13 +611,12 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (["--help", "-h", "--version", "help"].includes(sub)) return allow("axe: help")
     if (/^[a-z-]+$/.test(sub) && rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) return allow("axe: help")
     if (sub === "list-simulators" || sub === "list-devices" || sub === "doctor") return allow(`axe: ${sub}`)
-    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || a.includes("$(") || /(?:^|\s)--(?:agent|file)(?:[=\s]|$)|\s--udid/.test(a))) return unknown("axe")
+    if (!AXE_SCREEN_COMMANDS.has(sub) || rest.some((a) => opaque(a, ctx) || expands(a) || a.includes("$(") || /(?:^|\s)--(?:agent|file)(?:[=\s]|$)|\s--(?:udid|output)/.test(a))) return unknown("axe")
     const devices = rest.flatMap((a, i) => a === "--udid" ? [rest[i + 1] ?? ""] : a.startsWith("--udid=") ? [a.slice("--udid=".length)] : [])
     if (devices.length !== 1 || !(devices[0]!.includes("$") || isSimulator(devices[0]!))) return unknown("axe")
     if (sub !== "screenshot") return allow(`axe: ${sub} on a simulator`)
-    const at = rest.findIndex((a) => /^--output(?:=|$)/.test(a))
-    const output = at < 0 ? "screenshot.png" : rest[at]!.slice("--output=".length) || rest[at + 1] || ""
-    return touches("axe", output, "write", ctx)
+    const outputs = rest.flatMap((a, i) => a === "--output" ? [rest[i + 1] ?? ""] : a.startsWith("--output=") ? [a.slice("--output=".length)] : [])
+    return outputs.length > 1 ? unknown("axe") : touches("axe", outputs[0] ?? "screenshot.png", "write", ctx)
   },
 
   // The dev-server supervisor. A repository's own `bin/dev` is another
@@ -626,7 +634,7 @@ export const INSPECTORS: Record<string, Inspector> = {
   tmux: (cmdInfo, ctx) => {
     const args = cmdInfo.args.slice(1)
     if (args.length === 1 && args[0] === "-V") return allow("tmux: version")
-    const unsafe = args.some((a) => opaque(a, ctx) || a.includes("$(") || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
+    const unsafe = args.some((a) => opaque(a, ctx) || expands(a) || /[*?[]|\$\(/.test(a) || a.split(/\s+/).some((w) => w.endsWith(";")) || /#[({]/.test(a.replace(/#\{[a-z_@][\w-]*\}/g, "")))
     if (unsafe) return unknown("tmux")
     while (args[0]?.startsWith("-")) {
       if (!/^-[LS]/.test(args[0])) return unknown("tmux")
@@ -648,7 +656,7 @@ export const INSPECTORS: Record<string, Inspector> = {
       if (arg === "-c") {
         if (!/^print(?:\s|$)/i.test(args[++i] ?? "")) return unknown("PlistBuddy")
         prints++
-      } else if (arg.startsWith("-") || opaque(arg, ctx) || /\s-/.test(arg)) return unknown("PlistBuddy")
+      } else if (arg.startsWith("-") || opaque(arg, ctx) || expands(arg) || /\s-/.test(arg)) return unknown("PlistBuddy")
       else files.push(arg)
     }
     if (prints === 0 || files.length !== 1) return unknown("PlistBuddy")
