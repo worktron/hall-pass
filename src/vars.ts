@@ -59,6 +59,8 @@ const SHELL_MANAGED = new Set([
   "IFS", "HOSTNAME", "SHLVL", "DIRSTACK",
 ])
 
+const isShellManaged = (name: string): boolean => SHELL_MANAGED.has(name) || name.startsWith("BASH")
+
 /** Builtins that run a string or a file as shell code: anything could be assigned. */
 const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "fc", "let"])
 
@@ -168,7 +170,7 @@ function candidates(ast: unknown): Map<string, LiteralVar> {
     if (typeof end !== "number") continue
     for (const assign of (cmd.Assigns as Node[] | undefined) ?? []) {
       const name = (assign.Name as Node | undefined)?.Value
-      if (typeof name !== "string" || SHELL_MANAGED.has(name) || name.startsWith("BASH")) continue
+      if (typeof name !== "string" || isShellManaged(name)) continue
       if (assign.Append || assign.Naked || assign.Array || assign.Index || !assign.Value) continue
       const value = literalText(assign.Value as Node)
       // An unquoted read would split on whitespace and glob on * ? [.
@@ -253,11 +255,15 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false, landingEnds: [] }
   const reliedOn = new Set<string>()
   const isPath = (word: Node) => pathWord(word, known, reliedOn)
+  // `a=(); declare a="$V"`: a declaration may give an array a value that is code.
+  let makesArray = false
+  let expandedValue = false
 
   const countAssign = (assign: Node) => {
     const name = (assign.Name as Node | undefined)?.Value
     if (typeof name !== "string") return
     scan.assigns.set(name, (scan.assigns.get(name) ?? 0) + 1)
+    if (assign.Array || assign.Index) makesArray = true
   }
 
   /**
@@ -302,7 +308,10 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const name = commandName(n, isPath)
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
-        else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
+        else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) {
+          if (name === "mapfile" || name === "readarray" || args.some((arg) => /^-\w*a/.test(literalText(arg) ?? ""))) makesArray = true
+          writerArgs(args)
+        }
         else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
         else if (DECLARATIONS.has(name)) {
           // As for a DeclClause below.
@@ -321,7 +330,13 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
             const value = arg.Value as Node | undefined
             const text = value ? literalText(value) : null
             if (text !== null) scan.writerText.push(text)
-            if (DECLARED_CODE.test(text ?? "")) scan.unbounded = true
+            // A quoted `([X]=1)` is an array when the variable already is one, as
+            // some of the shell's own are (DIRSTACK).
+            if (value && text === null) {
+              expandedValue = true
+              if (isShellManaged(String((arg.Name as Node).Value))) makesArray = true
+            }
+            else if (text?.startsWith("(")) scan.unbounded = true
             continue
           }
           const word = arg.Value as Node | undefined
@@ -339,6 +354,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         // coproc NAME makes NAME an array of file descriptors.
         const word = n.Name as Node | undefined
         const name = word ? literalText(word) : ""
+        makesArray = true
         if (name === null) scan.unbounded = true
         else if (name) scan.doubted.add(name)
         break
@@ -374,6 +390,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   }
 
   walk(ast)
+  if (makesArray && expandedValue) scan.unbounded = true
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
   if (scan.landingEnds.length > 0 && dropped(scan, "METAMAX_HOME", true)) scan.unbounded = true
