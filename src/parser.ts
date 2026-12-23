@@ -266,13 +266,14 @@ export function extractRedirects(node: unknown, vars?: LiteralVars): RedirectInf
 
       // Treat as write: redirect operators that can clobber a file path target
       // (REDIR holds the values). <> is read-write, counted as write because it
-      // can truncate or create. >& targets a file descriptor, not a path, so it
-      // stays read and the path check skips it (the "path" is a numeric FD).
+      // can truncate or create. >& onto a file descriptor (`2>&1`) names no
+      // path; onto anything else it writes that file, as &> does.
       const op = redir.Op as number | undefined
-      const isWrite = op !== undefined && WRITE_OPS.has(op)
+      const isFd = (op === REDIR.dupIn || op === REDIR.dupOut) && /^(\d+-?|-)$/.test(path)
+      const isWrite = op !== undefined && (WRITE_OPS.has(op) || (op === REDIR.dupOut && !isFd))
       const info: RedirectInfo = { path, op: isWrite ? "write" : "read" }
       if (op === REDIR.hdoc || op === REDIR.dashHdoc || op === REDIR.wordHdoc) info.kind = "heredoc"
-      else if ((op === REDIR.dupIn || op === REDIR.dupOut) && /^(\d+-?|-)$/.test(path)) info.kind = "fd"
+      else if (isFd) info.kind = "fd"
       results.push(info)
     }
   }

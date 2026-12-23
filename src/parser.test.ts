@@ -201,6 +201,10 @@ describe("extractRedirects", () => {
     expect(await redirectsIn("cat < in")).toEqual([{ path: "in", op: "read" }])
   })
 
+  test(">& onto a file is a write, as &> is", async () => {
+    expect(await redirectsIn("echo hi >& out")).toEqual([{ path: "out", op: "write" }])
+  })
+
   test("2>&1 not flagged as write to a file path", async () => {
     // Op 59 (>&) targets an FD, not a path. Word value is "1" — left as read so
     // checkFilePath skips it (no glob will match the literal "1").

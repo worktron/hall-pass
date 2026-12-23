@@ -311,6 +311,8 @@ function copyToThrowaway(cmdInfo: CommandInfo, ctx: EvalContext): PathDecision |
   const words = cmdInfo.args.slice(1)
   while (words[0] !== undefined && /^-[finpvX]+$/.test(words[0])) words.shift()
   if (words.length !== 2 || words[0]!.startsWith("-") || words[1]!.startsWith("-")) return null
+  // A source nobody can read may be any file: the plain check stays.
+  if (ctx.strictPlaceholders && words[0]!.includes("$")) return null
   const [source, target] = words as [string, string]
   const landings = landingsIn(target, ctx.scope)
   if (!landings || /(?:^|\/)\.?$/.test(target) || !landings.every((path) => isInsideScratchDir(path) && !isFolder(path))) return null
