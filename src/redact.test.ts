@@ -236,6 +236,22 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets(once)).toBe(once)
   })
 
+  test('a secret around a command is blanked on both sides, and a lone backtick is part of it', () => {
+    expect(redactSecrets('DB_PASSWORD="abc$(date)restOfSecret" bun x')).toBe('DB_PASSWORD="[redacted]$(date)[redacted]" bun x')
+    expect(redactSecrets('DB_PASSWORD="abc\\`defSecret99" bun x')).toBe('DB_PASSWORD="[redacted]" bun x')
+    expect(redactSecrets(`curl -d '{"password": "abcdefgh\`ijklmnop1234"}' x`)).toBe(`curl -d '{"password": "[redacted]"}' x`)
+    expect(redactSecrets('AUTH_TOKEN="Basic $(some-tool "$f")" bun x')).toBe('AUTH_TOKEN="[redacted]$(some-tool "$f")" bun x')
+  })
+
+  test('a passphrase is blanked whole whatever quotes stand before it', () => {
+    expect(redactSecrets('OUT="$(DB_PASSWORD="correct horse" psql -c x)"')).toBe('OUT="$(DB_PASSWORD="[redacted]" psql -c x)"')
+    expect(redactSecrets("# don't prompt\nmysql --password 'correct horse battery staple' db")).toBe("# don't prompt\nmysql --password '[redacted]' db")
+  })
+
+  test('a value that ends in a backslash does not hide the command after it', () => {
+    expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; echo 'x'")).toBe("PASSWORD='[redacted]\\'; some-tool --upload ~/work; echo 'x'")
+  })
+
   test('a very long name still blanks its value', () => {
     const name = `${'CUSTOM_'.repeat(12)}PASSWORD_${'X'.repeat(80)}`
     expect(redactSecrets(`${name}=${v}`)).toBe(`${name}=[redacted]`)
@@ -267,8 +283,12 @@ describe('redactSecrets: what the first review found', () => {
 
   // The hook runs these rules before it answers, and with no bound on a name's
   // length this text took a time cubic in it: minutes, past the hook's own limit.
-  test('a long run of names does not stall the hook', () => {
+  test('a long run of names, or of anything the rules look for, does not stall the hook', () => {
     const s = 'key-'.repeat(10_000)
     expect(redactSecrets(s)).toBe(s)
+    for (const unit of ['key="', 'key=\'a b;', '$(a ', '`', ' a', '; ']) {
+      const out = redactSecrets(`key="${unit.repeat(20_000)}z" ls`)
+      expect(out.endsWith(' ls')).toBe(true)
+    }
   })
 })

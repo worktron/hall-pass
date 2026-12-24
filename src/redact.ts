@@ -58,24 +58,30 @@ const REFERENCE = '(?!\\\\?\\$|op://)'
  *  followed by `=`, a colon, JSON's quote and colon, or a space after a flag. */
 const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\[^\\n]|[^\\n\\\\]))+)\\3\\4`, 'gi')
 
+/** Whether a quoted value is really the text between two strings, taken for one
+ *  because the first one's closing quote looks like an opening quote:
+ *  `"key="; rm x; echo "done"`. It leads up to the next string, so it ends in a
+ *  space, or opens and ends on punctuation. A passphrase does neither, and one
+ *  cut short by a quote inside `$(…` ends where the command does. */
+function betweenStrings(value: string): boolean {
+  const opens = /^(?:\[redacted\])?[\s;|&)<>,+]/.test(value)
+  const cutInCommand = value.lastIndexOf('$(') > value.lastIndexOf(')')
+  if (value !== value.trimEnd()) return opens || !cutInCommand
+  return opens && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
+}
+
+/** A command run inside a value: `$(…)` or a pair of backticks, or a `$(…`
+ *  whose own quote cut the value short. It is no secret, and the log must show
+ *  it. A lone backtick or `$(` in a password is neither. */
+const COMMAND = /\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\([A-Za-z_.~/][\w.~/-]*\s[^]*$/g
+
 /** `text` with the quoted values of secret names blanked. */
 function redactQuoted(text: string): string {
-  let at = 0
-  let open = ''
-  /** The shell quote that stands open at `end`, read on from the last call. */
-  const openAt = (end: number): string => {
-    for (; at < end; at++) {
-      const c = text[at]!
-      if (c === '\\' && open !== "'") at++
-      else if (open ? c === open : c === "'" || c === '"') open = open ? '' : c
-    }
-    return open
-  }
   let out = ''
   let done = 0
   const quoted = new RegExp(QUOTED)
   for (let m = quoted.exec(text); m; m = quoted.exec(text)) {
-    const [, name, sep, escape, quote, value] = m as unknown as string[]
+    const [, name, sep, escape, , value] = m as unknown as string[]
     const from = m.index + name!.length + sep!.length + escape!.length + 1
     // Read on from inside the value, so a secret nested in one that stays is seen.
     quoted.lastIndex = from
@@ -83,14 +89,15 @@ function redactQuoted(text: string): string {
     // Anywhere but straight after `=`, only a value long enough for a key:
     // `{"key": "name"}` stays, and so does a path or an address.
     if (sep !== '=' && (value!.length < 16 || /^(?:[~./]|[a-z]+:\/\/)/.test(value!))) continue
-    // The text between two strings is not a value: `"key="; rm x; echo "done"`.
-    const around = escape || openAt(from - 1)
-    if (/\s/.test(value!) && (around === quote || (around && /^(?:\[redacted\])?[\s;|&)<>,+]/.test(value!)))) continue
-    // A command run inside the value is no secret, and the log must show it.
-    const run = quote === "'" && !around ? -1 : value!.search(/\$\(|`/)
-    if (run === 0) continue
-    out += text.slice(done, from) + REDACTED
-    done = from + (run < 0 ? value!.length : run)
+    if (betweenStrings(value!)) continue
+    let blanked = ''
+    let at = 0
+    for (const run of value!.matchAll(COMMAND)) {
+      blanked += (run.index > at ? REDACTED : '') + redactQuoted(run[0])
+      at = run.index + run[0].length
+    }
+    out += text.slice(done, from) + blanked + (at < value!.length ? REDACTED : '')
+    done = from + value!.length
     quoted.lastIndex = done
   }
   return out + text.slice(done)
