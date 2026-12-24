@@ -127,7 +127,7 @@ describe("hook integration", () => {
   describe("should ALLOW (exit 0 + JSON)", () => {
     const allowed = [
       "git status",
-      "git add . && git commit -m 'msg' && git push",
+      "git add . && git commit -m 'msg' && git push origin feature/x",
       "grep -r foo /path | head -20",
       "TEST_URL=http://localhost:3334 bun test server/",
       "for f in *.ts; do echo $f; done",
@@ -155,7 +155,7 @@ describe("hook integration", () => {
       "git status",
       "git log --oneline -5",
       "git diff --stat",
-      "git add . && git commit -m 'msg' && git push",
+      "git add . && git commit -m 'msg' && git push origin feature/x",
       "git log --oneline -5 | cat",
       "git fetch && git pull",
       "git stash && git checkout main && git stash pop",

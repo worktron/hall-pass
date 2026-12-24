@@ -24,9 +24,9 @@ This correctly handles:
 - Nested commands: `echo $(cat $(find . -name foo))`
 - Scripts inside a command: `bash -c '…'`, `eval '…'`, `env -S '…'`, `npx -c '…'`, `git rebase --exec '…'`, with their redirects and pipes
 
-Every command on a line is judged, and the strictest answer wins: a judgment call or a nudge about one command never hides a hard stop in another. The checks for keys and for upload sites read the raw text first, so they hold for a line nobody can parse. Claude Code runs commands in zsh, so a line bash cannot read is read as zsh.
+Every command on a line is judged, and the strictest answer wins: a judgment call or a nudge about one command never hides a hard stop in another. The checks for keys and for upload sites read the raw text first, so they hold for a line nobody can parse. Claude Code runs commands in zsh, so a line bash cannot read is read as zsh: a hard stop in it still stops, and anything else in it is left to review, never allowed.
 
-A command is trusted for its name only when the name finds the program a package manager or the system installed. `./cat`, `/tmp/x/grep` and any other program in a folder nothing installs into is an unknown command. A tool that runs another command (`xargs`, `find -exec`, `sudo`, `mise exec`, `bunx`) is judged by the command it runs.
+A command is trusted for its name only when the name finds the program a package manager or the system installed. `./cat`, `/tmp/x/grep` and any other program in a folder nothing installs into is an unknown command; a project's own `bin/` and `node_modules/.bin` count as installed. A tool that runs another command (`xargs`, `find -exec`, `timeout`, `env`, `mise exec`) is judged by the command it runs; `bunx` and `npx` are allowed whatever package they run.
 
 If hall-pass itself fails (an unreadable input, its parser missing), it asks, and under Codex refuses, saying what went wrong.
 
@@ -64,7 +64,7 @@ Git commands get deeper inspection of subcommands and flags. Safe operations are
 | `git checkout <branch>`, `switch` | `git branch -D` |
 | `git merge`, `cherry-pick`, `revert` | `git push origin main` (protected branches) |
 
-A push to a protected branch name (`main`, `staging`, …) is judged by where it goes. A remote whose URL is a local path is a throwaway and the push passes; a GitHub (or any network) remote keeps the stop, from a copy in a temp folder too, because such a copy can still point at the real repository. `git -C <dir>` and `cd <dir> && …` say which repository it is, and a push hall-pass cannot place (no cwd, `git -C $DIR`, a `cd` that may have failed) keeps the stop. Every form that reaches the branch counts: `HEAD:main`, `refs/heads/main`, `+main`, a wildcard, `--all`, `--mirror`, and a plain `git push` or `git push origin HEAD` while standing on it, a `git switch main` earlier on the line included.
+A push to a protected branch name (`main`, `staging`, …) is judged by where it goes. A remote whose URL is a local path is a throwaway and the push passes; a GitHub (or any network) remote keeps the stop, from a copy in a temp folder too, because such a copy can still point at the real repository. `git -C <dir>` and `cd <dir> && …` say which repository it is, and a push hall-pass cannot place (no cwd, `git -C $DIR`, a `cd` that may have failed) keeps the stop. Every form that reaches the branch counts: `HEAD:main`, `refs/heads/main`, `+main`, a wildcard, `--all`, `--mirror`, and a plain `git push` or `git push origin HEAD` while standing on it, a `git switch main` earlier on the line included. When hall-pass cannot tell which branch a push that names none stands on, it is a judgment call.
 
 A git setting that names a program (`core.pager`, `core.sshCommand`, `alias.*`, `filter.*`, `hook.*`, …) is a hard stop however it is set: `-c`, `--config-env`, `git config`, `clone -c`, a `GIT_*` variable. Turning one off, or naming `cat`, `less`, `more` or `true`, is fine. A setting hall-pass does not know is a judgment call.
 

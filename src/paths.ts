@@ -119,6 +119,12 @@ export function filesNamed(word: string, scope?: Scope): string[] {
   })
 }
 
+/** Whether a line may do this to every file a word could name, from every folder it could stand in. */
+export function checkNamedFiles(word: string, operation: Operation, config: HallPassConfig, scope?: Scope): PathDecision {
+  const files = word.includes("$") ? [word] : [word, ...filesNamed(word, scope)]
+  return files.map((file) => checkFilePath(file, operation, config)).find((d) => !d.allowed) ?? { allowed: true, reason: "" }
+}
+
 /** What a word names besides itself: an option's value, `@file`, `name=@file`, a mount's host side. */
 function pathsIn(word: string): string[] {
   const value = word.match(/^-{0,2}[\w.-]+=([^]+)$/)?.[1] ?? word.match(/^-[A-Za-z]+([~/.@][^]*)$/)?.[1]
@@ -129,7 +135,7 @@ function pathsIn(word: string): string[] {
 /** Commands whose words are text, names, or a key they use without showing it; or whose inner command is judged by itself. */
 const NO_FILE_WORDS = new Set([
   "echo", "printf", "test", "[", "export", "cd", "pushd", "which", "type", "ls", "basename", "dirname", "realpath", "readlink", "true", ":",
-  "ssh", "ssh-add", "ssh-keygen", "sftp", "op", "gh", "read", "kill", "pgrep", "pkill",
+  "ssh", "ssh-add", "ssh-keygen", "sftp", "op", "read", "kill", "pgrep", "pkill",
   "xargs", "env", "command", "exec", "eval", "sh", "bash", "zsh", "apply_patch",
 ])
 
@@ -141,8 +147,8 @@ const SCRIPT_OPTION = /^(?:-[a-zA-Z]*[ef]|--(?:regexp|file|expression|from-file)
 const TEXT_OPTION = /^(?:-g|--glob|--iglob|--exclude|--exclude-dir|--include|-name|-iname|-path|-m|--message|-e|--regexp|--arg|-H|--header)$/
 
 /** Options whose value is a file the command writes. */
-const OUTPUT_OPTION = /^(?:-o|-O|--output|--out|--output-document|-fprintf?0?|-fls)$/
-const OUTPUT_WORD = /^--(?:output|output-document|out)=/
+const OUTPUT_OPTION = /^(?:-o|-O|--output|--out|--output-document|-fprintf?0?|-fls|--tee|--log-file)$/
+const OUTPUT_WORD = /^--(?:output|output-document|out|tee|log-file)=/
 
 /** The places in `args` a pattern or program sits, for the commands that take one first. */
 function scriptWord(name: string, args: string[]): number {
@@ -154,8 +160,16 @@ function scriptWord(name: string, args: string[]): number {
 /** Whether the word at `i` is a file the command writes. */
 function isWritten(name: string, args: string[], i: number): boolean {
   if (OUTPUT_OPTION.test(args[i - 1] ?? "") || OUTPUT_WORD.test(args[i]!)) return true
+  if (name === "psql" && (args[i - 1] === "-L" || /^-L./.test(args[i]!))) return true
   if (name === "rsync" || name === "uniq") return i > 1 && i === args.length - 1
   return name === "aws"
+}
+
+/** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
+function uploadedWords(args: string[]): (i: number) => boolean {
+  const sendsFiles = args.some((a, i) => /^(?:gist|release|ssh-key|gpg-key)$/.test(a) && args.slice(i + 1).some((b) => /^(?:create|new|edit|upload|add)$/.test(b)))
+  const FILE_OPTION = /^(?:-F|--body-file|--notes-file|--input|-f|--env-file|--field|-a|--add)$/
+  return (i) => sendsFiles || FILE_OPTION.test(args[i - 1]!) || /^(?:-[Ff]|--(?:body-file|notes-file|input|env-file|field)=)/.test(args[i]!)
 }
 
 /**
@@ -166,12 +180,17 @@ function isWritten(name: string, args: string[], i: number): boolean {
 export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
   const open: PathDecision = { allowed: true, reason: "" }
   if (NO_FILE_WORDS.has(name)) return open
-  if (name === "git" && !args.includes("--no-index")) return open
+  // git's words are branches and paths in the repository, but for a file it is told to write.
+  const onlyWritten = name === "git" && !args.includes("--no-index")
   if (name === "find" && !args.some((a) => /^-(?:exec|ok|delete|fprint|fls)/.test(a))) return open
   const script = scriptWord(name, args)
+  const uploads = name === "gh" ? uploadedWords(args) : null
+  // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
+  const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
   const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
   for (const [i, word] of args.entries()) {
-    if (i === 0 || i === script || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
+    if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
+    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
@@ -298,7 +317,13 @@ export function checkCommandPaths(
   let unknown: string | undefined
 
   for (const [i, arg] of args.entries()) {
-    if (arg.startsWith("-")) continue // skip flags
+    if (arg.startsWith("-")) {
+      // The file an option holds: `cp --target-directory=<folder>`.
+      const held = pathsIn(arg).filter((p) => looksLikePath(p) && !/[$\s]/.test(p))
+      const blocked = held.map((p) => checkNamedFiles(p, commandInfo.name === "cp" ? "write" : operation, config, scope)).find((d) => !d.allowed)
+      if (blocked) return blocked
+      continue
+    }
     if (strict && arg.replaceAll(XARGS_INPUT, "").includes("$")) unknown ??= arg
     // A value the line does not pin down, or prose, counts only when it looks like a path.
     const vague = /[$\s]/.test(arg)

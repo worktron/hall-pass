@@ -188,6 +188,7 @@ describe("rm reads a variable the same line set", () => {
 
   test("a program run from such a folder is not the one its name says", async () => {
     expect((await judgeLine(`S=${S}; rm -rf $S; $S/cat x`, repo)).decision).toBe("pass")
+    expect((await judgeLine(`S=${S}; rm -rf $S; mkdir -p $S; "$S"/cat x`, repo)).decision).toBe("pass")
   })
 
   const asks: Array<[string, string]> = [

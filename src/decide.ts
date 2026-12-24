@@ -11,18 +11,19 @@
 
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, readAst } from "./parser.ts"
+import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, globRunsCode, readAst } from "./parser.ts"
 import { injectsCode } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
-import { checkFilePath, filesNamed } from "./paths.ts"
+import { checkFilePath, checkNamedFiles } from "./paths.ts"
+import { unwrapCommand } from "./wrappers.ts"
 import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
 import { PIPE_SHELLS } from "./safelist.ts"
 import { ignoresPipedInput } from "./inspectors.ts"
 import { literalVariables } from "./vars.ts"
-import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
+import { metamaxHomeOf, rootScope, scopeOf, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
@@ -235,7 +236,9 @@ export async function decide(
   debug("bash", { command })
 
   // Claude Code runs commands in zsh: a line bash cannot read is read as zsh.
-  const ast = (await parseLine(command, "bash", shfmtBin)) ?? (await parseLine(command, "zsh", shfmtBin))
+  // The rules were written for bash, so such a line can be stopped, never allowed.
+  const inBash = await parseLine(command, "bash", shfmtBin)
+  const ast = inBash ?? (await parseLine(command, "zsh", shfmtBin))
 
   // -- Refusals, ahead of every check that asks: a yes to that question would run the whole line --
 
@@ -330,8 +333,9 @@ export async function decide(
 
   // Variables that load code, however the line sets them: export, declare, a plain assignment.
   const assigns = extractAllAssigns(ast, known)
-  // Arithmetic runs a command written inside an index it reads: `x='a[$(cmd)]'; ((x))`.
-  const arithmeticRuns = /\(\(|\blet\b|\[\[/.test(command) && assigns.some(({ value }) => HIDDEN_COMMAND.test(value))
+  // A command the walk over the line may not see: in what only zsh reads, in a
+  // file pattern, or in an index arithmetic reads (`x='a[$(cmd)]'; ((x))`).
+  const runsUnseen = inBash === null || globRunsCode(ast) || /\(\(|\blet\b|\[\[/.test(command) && assigns.some(({ value }) => HIDDEN_COMMAND.test(value))
   const gitMoved = assigns.some(({ name }) => name === "GIT_DIR" || name === "GIT_WORK_TREE")
   for (const { name, value } of assigns) {
     if (injectsCode(name, value)) {
@@ -345,10 +349,8 @@ export async function decide(
   for (const redir of redirects) {
     const op = redir.op === "write" ? ("write" as const) : ("read" as const)
     const expanded = redir.kind ? [] : substitute(redir.path, values)
-    const written = [redir.path, ...expanded]
-    const named = redir.kind ? [] : written.filter((path) => !path.includes("$")).flatMap((path) => filesNamed(path, scope))
-    for (const path of new Set([...written, ...named])) {
-      const decision = checkFilePath(path, op, config)
+    for (const path of [redir.path, ...expanded]) {
+      const decision = redir.kind ? checkFilePath(path, op, config) : checkNamedFiles(path, op, config, scope)
       if (!decision.allowed) {
         debug("redirect-block", { path, op, reason: decision.reason })
         audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `redirect ${decision.reason}`, layer: "paths" })
@@ -390,7 +392,7 @@ export async function decide(
   if (commandInfos.length === 0) {
     const held = settleUnreadable()
     if (held) return held
-    if (arithmeticRuns) return unknownCommands()
+    if (runsUnseen) return unknownCommands()
     audit.log({ tool: "Bash", input: command, decision: "allow", reason: "no commands", layer: "safelist" })
     return allow("no commands (variable assignment)")
   }
@@ -400,11 +402,12 @@ export async function decide(
   ctx.gitMoved = gitMoved
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
-  let hasPass = arithmeticRuns
+  let hasPass = runsUnseen
   let handedOver: { reason: string; message: string } | null = null   // first judgment-call prompt deferred to the classifier
   let granted: string | null = null      // first allow a config setting gave (EvalResult.grant)
   for (const cmdInfo of commandInfos) {
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
+    ctx.earlier = strictCtx.earlier = [...ctx.earlier, waysToRead(cmdInfo, values, scope)]
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })
 
@@ -479,6 +482,12 @@ function evaluateWithValues(cmdInfo: CommandInfo, values: PossibleValues, ctx: E
     if (result.unreadable && judgment?.decision !== "prompt") judgment = result
   }
   return asWritten.decision === "prompt" ? asWritten : judgment ?? asWritten
+}
+
+/** The words a command could have, without a wrapper in front: with each value its variables could hold, or as written. */
+function waysToRead(cmdInfo: CommandInfo, values: PossibleValues, scope: Scope): string[][] {
+  const variants = commandVariants(cmdInfo, values)
+  return (variants.length > 0 ? variants : [cmdInfo]).map((c) => unwrapCommand(c, scope).args)
 }
 
 /** The command with its variables replaced by candidate values; empty when none of its words change. */

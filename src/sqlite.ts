@@ -101,6 +101,9 @@ export function isSqlitePragmaReadOnly(input: string): boolean {
   // Must start with PRAGMA (case-insensitive)
   if (!/^pragma\s/i.test(cleaned)) return false
 
+  // These act with no value given.
+  if (/^pragma\s+(?:\w+\.)?(?:optimize|incremental_vacuum)\b/i.test(cleaned)) return false
+
   // If it contains '=', it's a setter; another statement may follow a `;`.
   if (/[=;]/.test(cleaned)) return false
   // `PRAGMA name(value)` sets too, but for the ones that take what to describe.

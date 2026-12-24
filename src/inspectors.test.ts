@@ -1568,8 +1568,8 @@ describe("evaluateBashCommand", () => {
       expectAllow(cmd("git", "status"))
     })
 
-    test("git push --force (no branch) → allow (only protected branches prompt)", () => {
-      expectAllow(cmd("git", "push", "--force"))
+    test("git push --force from no known folder → a judgment call, since the branch it is on cannot be read", () => {
+      expectPrompt(cmd("git", "push", "--force"))
     })
 
     test("git push origin main → prompt (default protected branch)", () => {

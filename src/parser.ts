@@ -485,3 +485,15 @@ function partText(part: Record<string, unknown>, vars?: LiteralVars): string {
       return ""
   }
 }
+
+/**
+ * Whether a file pattern on the line runs a command: zsh reads the group after
+ * a pattern as conditions on each file, and `e` and `+` among them are code
+ * (`*(e:'…':)`, `*(+name)`). Letters before one are other conditions.
+ */
+export function globRunsCode(ast: unknown): boolean {
+  if (!ast || typeof ast !== "object") return false
+  const node = ast as { Type?: string; Pattern?: { Value?: string } }
+  if (node.Type === "ExtGlob" && /^(?:#q)?[-^NDGnMT/F.@=p%*rwxAIERWXsStUuGgOoamcLldfkhHY,:\d[\]'"]*?(?:e|\+)/.test(node.Pattern?.Value ?? "")) return true
+  return Object.values(ast).some(globRunsCode)
+}

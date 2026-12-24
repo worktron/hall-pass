@@ -29,8 +29,8 @@ export type GitDecision =
 /** Where the git command runs. `cwd` is the hook's working directory. */
 export interface GitRepo {
   cwd?: string
-  /** The branch the line switched to before this command; null when it moved and hall-pass cannot say where. */
-  standsOn?: string | null
+  /** The commands the line runs before this one, each as the words it could have (branchesStoodOn). */
+  earlier?: string[][][]
 }
 
 /**
@@ -443,9 +443,13 @@ export function checkGitCommand(
     const refspecs = pushesAll ? [rest[0] ?? "origin", "*"] : words
     // A push that names no branch, or HEAD, goes to the branch it stands on.
     const namesNone = refspecs.length < 2 || refspecs.slice(1).some((r) => /^\+?(?:HEAD|@)$/.test(r))
-    if (isPush && location.dir && namesNone && !flags.includes("--tags")) {
-      const current = repo?.standsOn === undefined ? gitQuery(location.dir, ["symbolic-ref", "--short", "HEAD"]) : repo.standsOn
-      if (current) refspecs.push(...(refspecs.length ? [current] : ["origin", current]))
+    let nowhere = false   // the branch it stands on cannot be read
+    if (isPush && repo && namesNone && !flags.includes("--tags")) {
+      if (refspecs.length === 0) refspecs.push("origin")
+      for (const branch of branchesStoodOn(repo.earlier ?? [], args, location.dir)) {
+        if (branch === null) nowhere = true
+        else refspecs.push(branch)
+      }
     }
     for (const [i, arg] of refspecs.entries()) {
       const written = (arg.includes(":") ? arg.split(":").pop()! : arg).replace(/^\+/, "").replace(/^(?:refs\/)?heads\//, "")
@@ -461,6 +465,7 @@ export function checkGitCommand(
     if (unknownTarget && !pushStaysLocal(rest[0], flags, location)) {
       return unreadable("git: push target in a variable", `git push to a branch held in a variable hall-pass cannot read (${unknownTarget})`)
     }
+    if (nowhere && !pushStaysLocal(refspecs[0], flags, location)) return unsafe("git: push from an unknown branch", "git push names no branch, and hall-pass cannot tell which one it stands on")
     return safe
   }
 
@@ -485,14 +490,60 @@ function programOption(subcommand: string, flags: string[], rest: string[]): str
   return flags.find((f, i) => /^(?:-c|--config)$/.test(flags[i - 1] ?? "") && setsProgram(f.split("=")[0]!.toLowerCase(), f.slice(f.indexOf("=") + 1)))
 }
 
-/** The branch `git checkout`, `switch` and the like leave the line standing on; null when hall-pass cannot say, undefined when the branch stays. */
-export function branchAfter(args: string[]): string | null | undefined {
-  const { subcommand, flags, rest } = parseGitCommand(args.slice(1))
-  if (["worktree", "clone", "init", "rebase", "bisect"].includes(subcommand)) return null
-  if (subcommand !== "checkout" && subcommand !== "switch") return undefined
-  if (args.includes("--") || flags.includes("-p") || flags.includes("--patch")) return undefined   // files
-  const [branch] = rest
-  return branch === undefined || branch === "-" || branch.includes("$") || flags.includes("--detach") ? null : branch
+/** Where a line may stand: the branch now, and the one `git switch -` goes back to. */
+interface Stand { now: string; before: string }
+/** The branch checked out when the line starts, the one before it, and none (a detached HEAD). */
+const AT_START = "HEAD", BEFORE_START = "@{-1}", NONE = ""
+
+/**
+ * The branches a push that names none could be standing on, after the
+ * commands before it on the line; null among them for one nobody can read.
+ */
+function branchesStoodOn(earlier: string[][][], push: string[], dir: string | undefined): Array<string | null> {
+  const folder = (args: string[]) => parseGitCommand(args, { cwd: "/" }).location.dir
+  const here = folder(push)
+  let stands: Stand[] = [{ now: AT_START, before: BEFORE_START }]
+  for (const ways of earlier) {
+    const next = ways.flatMap((words) => stands.flatMap((stand) => {
+      // Another folder may be another repository, or the same one.
+      if (/^(?:cd|pushd|popd)$/.test(words[0]!)) return [stand, { now: AT_START, before: BEFORE_START }]
+      if (words[0] !== "git") return [stand]
+      const after = standsAfter(words.slice(1), stand, dir)
+      return folder(words.slice(1)) === here ? after : [stand, ...after]
+    }))
+    stands = [...new Map(next.map((s) => [`${s.now}\n${s.before}`, s])).values()].slice(0, 64)
+  }
+  const read = (name: string): string | null => {
+    if (name === AT_START) return dir ? gitQuery(dir, ["symbolic-ref", "--short", "HEAD"]) : null
+    if (name === BEFORE_START) return dir ? gitQuery(dir, ["rev-parse", "--abbrev-ref", BEFORE_START]) : null
+    return name.includes("$") ? null : name
+  }
+  return [...new Set(stands.map((s) => s.now).filter((name) => name !== NONE).map(read))]
+}
+
+/** Where one git command leaves the line; more than one place when hall-pass cannot say which. */
+function standsAfter(args: string[], stand: Stand, dir: string | undefined): Stand[] {
+  const { subcommand, flags, rest } = parseGitCommand(args)
+  const to = (now: string): Stand => ({ now, before: stand.now })
+  const last = rest.at(-1)
+  if (subcommand === "rebase" && rest.length >= 2) return [stand, to(last!)]   // `git rebase <upstream> <branch>`
+  if (subcommand === "branch" && last && flags.some((f) => /^(?:-[mM]|--move)$/.test(f))) return rest.length === 1 ? [{ ...stand, now: last }] : [stand, { ...stand, now: last }]
+  if (subcommand === "symbolic-ref" && rest[0] === "HEAD" && rest[1]) return [to(rest[1].replace(/^refs\/heads\//, ""))]
+  if (subcommand !== "checkout" && subcommand !== "switch") return [stand]
+
+  const attached = flags.map((f) => f.match(/^-[bBcC](.+)$/)?.[1]).find((name) => name !== undefined)
+  if (attached) return [to(attached)]
+  const creates = flags.some((f) => /^(?:-[bBcC]|--create|--force-create|--orphan)$/.test(f))
+  if (creates) return [to(rest[0] ?? flags.at(-1)!)]
+  if (args.at(-1) === "-" || rest[0] === BEFORE_START) return [to(stand.before)]
+  if (flags.includes("--detach") || (subcommand === "switch" && flags.includes("-d"))) return [to(NONE)]
+  // `git checkout [<commit>] [--] <files>` changes files, not the branch.
+  if (rest.length !== 1 || args.includes("--") || flags.includes("-p") || flags.includes("--patch")) return [stand]
+  const name = rest[0]!
+  if (flags.some((f) => /^(?:-t|--track)/.test(f))) return [to(name.replace(/^[^/]*\//, ""))]
+  const mayBeFile = subcommand === "checkout" && /[./]/.test(name) &&
+    !(dir && ["heads", "remotes/origin"].some((kind) => gitQuery(dir, ["rev-parse", "--verify", "-q", `refs/${kind}/${name}`])))
+  return mayBeFile ? [stand, to(name)] : [to(name)]
 }
 
 /** The commands a git line runs by itself: `rebase --exec` as a script, `bisect run` as words. */

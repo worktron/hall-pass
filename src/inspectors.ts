@@ -10,9 +10,9 @@ import type { CommandInfo } from "./parser.ts"
 import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, readAst } from "./parser.ts"
 import { injectsCode } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
-import { checkGitCommand, gitRuns, branchAfter } from "./git.ts"
+import { checkGitCommand, gitRuns } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
-import { checkFilePath, XARGS_INPUT } from "./paths.ts"
+import { checkFilePath, checkNamedFiles, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { landingsIn, scopeOf, type Scope } from "./places.ts"
 import { unwrapCommand } from "./wrappers.ts"
@@ -82,10 +82,10 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   let ast: unknown
   try { ast = readAst(proc.stdout.toString()) } catch { return null }
   const commands = extractCommandInfos(ast)
-  const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script))
+  const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script), commands)
   const results: EvalResult[] = []
   for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
-    const decision = checkFilePath(redirect.path, redirect.op, ctx.config)
+    const decision = checkNamedFiles(redirect.path, redirect.op, ctx.config, inner.scope)
     if (!decision.allowed) results.push({ decision: "prompt", reason: `redirect-blocked: ${decision.reason}`, message: `Redirect targets ${decision.reason}`, hard: true })
   }
   for (const target of extractPipeTargets(ast)) {
@@ -94,7 +94,11 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const { name, value } of extractAllAssigns(ast)) {
     if (injectsCode(name, value)) results.push({ decision: "prompt", reason: `dangerous env: ${name}`, message: `Sets dangerous variable "${name}"`, hard: true })
   }
-  return worst([...results, ...commands.map((c) => inner.evaluate(c))], safe)
+  for (const command of commands) {
+    results.push(inner.evaluate(command))
+    inner.earlier = [...inner.earlier, [command.args]]
+  }
+  return worst(results, safe)
 }
 
 /** The script of `npx -c`, judged as `bash -c` is. */
@@ -383,11 +387,9 @@ export const INSPECTORS: Record<string, Inspector> = {
   git: (cmdInfo, ctx) => {
     // Judged from every folder the line could stand in; GIT_DIR could name any repository.
     const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => a.name === "GIT_DIR" || a.name === "GIT_WORK_TREE")
-    const before = ctx.pipelineCommands.slice(0, ctx.pipelineCommands.findIndex((c) => c.args.join("\0") === cmdInfo.args.join("\0")))
-    const standsOn = before.filter((c) => c.name === "git").map((c) => branchAfter(c.args)).findLast((b) => b !== undefined)
     const places = elsewhere ? [undefined] : ctx.scope.places ?? [undefined]
     const results = places.map((cwd): EvalResult => {
-      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, standsOn }, ctx.strictPlaceholders)
+      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier }, ctx.strictPlaceholders)
       if (decision.safe) return allow("git: safe")
       return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
     })
@@ -583,11 +585,11 @@ export const INSPECTORS: Record<string, Inspector> = {
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!
 
-      // -delete and -ok always prompt (no sub-command to inspect)
-      if (arg === "-delete") return prompt("find: -delete", `"find -delete" permanently removes matched files`)
-      if (arg === "-ok" || arg === "-okdir") return prompt(`find: ${arg}`, `"find ${arg}" executes a command on matched files`)
+      // -delete and -ok always prompt; a hard stop in the same find still wins
+      if (arg === "-delete") results.push(prompt("find: -delete", `"find -delete" permanently removes matched files`))
+      if (arg === "-ok" || arg === "-okdir") results.push(prompt(`find: ${arg}`, `"find ${arg}" executes a command on matched files`))
 
-      if (arg === "-exec" || arg === "-execdir") {
+      if (/^-(?:exec|ok)(?:dir)?$/.test(arg)) {
         // Extract sub-command: everything from next arg up to ; or +
         const subArgs: string[] = []
         for (let j = i + 1; j < args.length; j++) {
@@ -597,10 +599,10 @@ export const INSPECTORS: Record<string, Inspector> = {
           }
           subArgs.push(args[j]!)
         }
-        if (subArgs.length === 0) return prompt("find: empty -exec", `"find -exec" with no command specified`)
+        if (subArgs.length === 0) { results.push(prompt("find: empty -exec", `"find -exec" with no command specified`)); continue }
         const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns: [] }
         // -execdir runs the command in each match's directory: a relative path has no one place.
-        const runner = arg === "-execdir" ? ctx.within({ ...ctx.scope, places: null }) : ctx
+        const runner = arg.endsWith("dir") ? ctx.within({ ...ctx.scope, places: null }) : ctx
         results.push(runner.evaluate(subCmd))
       }
     }
@@ -771,8 +773,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     // GNU sed's `e` runs a command, and `w` writes a file, from inside the script.
     for (const script of parsed.scripts) {
       if (/(?:^|[;{}\n]|[\d$/])\s*e(?:\s|$)|s([^\w\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpiIm\d]*e/.test(script)) return prompt("sed: e command", "sed's e command runs a shell command")
-      for (const m of script.matchAll(/(?:^|[;{}\n]|[\d$/])\s*[wWrR]\s+([^\n;}]+)|\/[gpiIm\d]*w\s+([^\n;}]+)/g)) {
-        const decision = checkFilePath((m[1] ?? m[2])!.trim(), "write", ctx.config)
+      for (const m of script.matchAll(/(?:^|[;{}\n]|[\d$/])\s*([wWrR])\s+([^\n;}]+)|\/[gpiIm\d]*w\s+([^\n;}]+)/g)) {
+        const decision = checkNamedFiles((m[2] ?? m[3])!.trim(), /[rR]/.test(m[1] ?? "") ? "read" : "write", ctx.config, ctx.scope)
         if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: sed ${decision.reason}`, message: `"sed" targets ${decision.reason}`, hard: true }
       }
     }
@@ -785,16 +787,17 @@ export const INSPECTORS: Record<string, Inspector> = {
     // A target that is a shell expansion (`sed -i ... $FILE`) renders as a
     // `$NAME` placeholder (parser.ts): it can't be checked against the
     // protected paths, so it counts as undetermined.
-    const unverifiable = parsed.files.some((f) => f.includes("$"))
-    if (parsed.uncertain || unverifiable || parsed.files.length === 0) {
-      return prompt("sed: -i with unverifiable target", `"sed -i" edits in place and the target file could not be determined`)
-    }
-
+    // A protected file among the others is a hard stop all the same.
     for (const file of parsed.files) {
-      const decision = checkFilePath(file, "write", ctx.config)
+      const decision = checkNamedFiles(file, "write", ctx.config, ctx.scope)
       if (!decision.allowed) {
         return { decision: "prompt", reason: `path-blocked: sed ${decision.reason}`, message: `"sed -i" targets ${decision.reason}`, hard: true }
       }
+    }
+
+    const unverifiable = parsed.files.some((f) => f.includes("$"))
+    if (parsed.uncertain || unverifiable || parsed.files.length === 0) {
+      return prompt("sed: -i with unverifiable target", `"sed -i" edits in place and the target file could not be determined`)
     }
 
     // No secret scan here: decide.ts already scans the whole Bash command
@@ -807,8 +810,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     for (const arg of cmdInfo.args) {
       if (arg.startsWith("-")) continue
       if (arg.includes("system(") || arg.includes("system (")) return prompt("awk: system()", "awk script calls system() to execute shell commands")
-      for (const m of arg.matchAll(/(?:>>?|<|getline\s*<)\s*"([^"]+)"/g)) {
-        const decision = checkFilePath(m[1]!, "write", ctx.config)
+      for (const m of arg.matchAll(/(>>?|<)\s*"([^"]+)"/g)) {
+        const decision = checkNamedFiles(m[2]!, m[1] === "<" ? "read" : "write", ctx.config, ctx.scope)
         if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: awk ${decision.reason}`, message: `"awk" targets ${decision.reason}`, hard: true }
       }
       // Outside strings and patterns, one `|` pipes to a command.
@@ -872,7 +875,7 @@ export const INSPECTORS: Record<string, Inspector> = {
       if (ctx.strictPlaceholders && path.includes("$")) {
         return { decision: "prompt", reason: `ssh-keygen: key path held in a variable`, message: `"ssh-keygen" key file is held in a variable hall-pass cannot read (${path})`, unreadable: true }
       }
-      const decision = checkFilePath(path, reads ? "read" : "write", ctx.config)
+      const decision = checkNamedFiles(path, reads ? "read" : "write", ctx.config, ctx.scope)
       if (!decision.allowed) {
         return { decision: "prompt", reason: `path-blocked: ssh-keygen ${decision.reason}`, message: `"ssh-keygen" targets ${decision.reason}`, hard: true }
       }
@@ -1469,9 +1472,10 @@ export const INSPECTORS: Record<string, Inspector> = {
   // GitHub writes that merge, delete or change what a repository holds.
   gh: (cmdInfo) => {
     const args = cmdInfo.args.slice(1)
-    const [group, verb] = args.filter((a) => !a.startsWith("-"))
+    // The repository and host options come before or between the words that say what it does.
+    const [group, verb] = args.filter((a, i) => !a.startsWith("-") && !/^(?:-R|--repo|--hostname)$/.test(args[i - 1] ?? ""))
     const label = `${group} ${verb}`
-    if (/^(?:pr merge|repo (?:delete|archive|edit|rename)|release (?:delete|delete-asset)|(?:secret|variable) (?:set|delete)|ssh-key (?:add|delete)|gpg-key (?:add|delete)|workflow disable|ruleset .*|extension install|alias set)$/.test(label)) return prompt(`gh: ${label}`, `"gh ${label}" changes the repository on GitHub`)
+    if (/^(?:pr merge|repo (?:delete|archive|edit|rename)|release (?:delete|delete-asset)|gist (?:create|new|edit|delete)|(?:secret|variable) (?:set|delete)|ssh-key (?:add|delete)|gpg-key (?:add|delete)|workflow disable|ruleset .*|extension install|alias set)$/.test(label)) return prompt(`gh: ${label}`, `"gh ${label}" changes the repository on GitHub`)
     if (group === "api") {
       const at = args.findIndex((a) => /^(?:-X|--method)/.test(a))
       const method = at < 0 ? (args.some((a) => /^(?:-f|-F|--field|--raw-field|--input)/.test(a)) && !args.includes("graphql") ? "POST" : "GET") : args[at]!.replace(/^(?:-X|--method)=?/, "") || (args[at + 1] ?? "")
@@ -1828,7 +1832,10 @@ function parseSedArgs(args: string[]): SedParse {
 
     // Long options
     if (arg.startsWith("--")) {
-      if (arg === "--in-place" || arg.startsWith("--in-place=")) { out.inPlace = true; continue }
+      if (arg.length > 2 && "--in-place".startsWith(arg.split("=")[0]!)) {   // cut short too
+        out.inPlace = true
+        continue
+      }
       if (arg === "--expression" || arg === "--file") {
         sawScriptFlag = true
         const value = args[++i]
@@ -1849,7 +1856,7 @@ function parseSedArgs(args: string[]): SedParse {
       let consumedNext = false
       for (let c = 1; c < arg.length; c++) {
         const letter = arg[c]!
-        if (letter === "i") {
+        if (letter === "i" || letter === "I") {
           // Everything after `i` is GNU's attached backup suffix.
           out.inPlace = true
           break
@@ -1881,7 +1888,7 @@ function parseSedArgs(args: string[]): SedParse {
   // BSD sed requires a separate backup-suffix argument after a bare `-i`;
   // GNU sed attaches it. When `-i` stood alone, the first positional may be
   // that suffix rather than the script.
-  const bareI = args.some((a, idx) => idx > 0 && a === "-i")
+  const bareI = args.some((a, idx) => idx > 0 && /^-[iI]$/.test(a))
   if (bareI && positionals.length > 0) {
     const first = positionals[0]!
     // The BSD form in practice is `sed -i '' ...` (empty suffix) or `-i .bak`.
@@ -1903,10 +1910,7 @@ function parseSedArgs(args: string[]): SedParse {
   // A file operand only tells us what gets rewritten if it names a real path.
   // find's "{}" placeholder, an unexpanded glob, or a shell variable could each
   // stand for anything — including a protected file — so fail closed instead.
-  if (positionals.some((f) => UNRESOLVABLE_OPERAND.test(f))) {
-    out.uncertain = true
-    return out
-  }
+  if (positionals.some((f) => UNRESOLVABLE_OPERAND.test(f))) out.uncertain = true
 
   out.files = positionals
   return out

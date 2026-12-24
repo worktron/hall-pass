@@ -20,7 +20,7 @@ import { basename, dirname, resolve, isAbsolute } from "path"
 import { lstatSync, statSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 import { expandTilde, type HallPassConfig } from "./config.ts"
-import { isInsideScratchDir, gitTracksFile } from "./repo.ts"
+import { isInsideScratchDir, isScratchDir, gitTracksFile } from "./repo.ts"
 import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { INSPECTORS, named, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
@@ -71,6 +71,8 @@ export interface EvalContext {
    */
   scope: Scope
   pipelineCommands: CommandInfo[]
+  /** The commands before this one, each as the words it could have; git reads the branch they leave the line on. */
+  earlier: string[][][]
   /**
    * Set when the words have had every value the line can pin down substituted
    * in (decide.ts). A `$` left in a word a protected check reads (a path
@@ -84,7 +86,7 @@ export interface EvalContext {
   gitMoved?: boolean
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
-  within: (scope: Scope) => EvalContext
+  within: (scope: Scope, commands?: CommandInfo[]) => EvalContext
 }
 
 /**
@@ -116,20 +118,22 @@ export function createEvalContext(
     cwd,
     scope,
     pipelineCommands,
+    earlier: [],
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
-    within: (inner) => scopedContext(ctx, inner),
+    within: (inner, commands) => scopedContext(ctx, inner, commands),
   }
 
   return ctx
 }
 
-function scopedContext(outer: EvalContext, scope: Scope): EvalContext {
+function scopedContext(outer: EvalContext, scope: Scope, commands: CommandInfo[] = []): EvalContext {
   const ctx: EvalContext = {
     ...outer,
     scope,
+    pipelineCommands: [...outer.pipelineCommands, ...commands],
     nested: true,
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
-    within: (inner) => scopedContext(ctx, inner),
+    within: (inner, more) => scopedContext(ctx, inner, more),
   }
   return ctx
 }
@@ -227,6 +231,15 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     }
   }
 
+  // 4c. A package put on, or taken off, a public registry.
+  const PUBLISHES = /^(?:publish|unpublish|deprecate)$/
+  // A word after a long option may be its value (`npm --access public publish`).
+  const verb = cmdInfo.args.slice(1).filter((a, i) => !a.startsWith("-") && (/^(?:run|exec)$/.test(a) || PUBLISHES.test(a) || !cmdInfo.args[i]!.startsWith("--")))
+  const task = name === "yarn" && verb[0] === "npm" ? verb[1] : verb[0]
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && PUBLISHES.test(task ?? "")) {
+    return { decision: "prompt", reason: `${name}: ${task}`, message: `"${name} ${task}" changes what a public registry serves` }
+  }
+
   // 5. Safe commands — auto-approve
   if (SAFE_COMMANDS.has(name) || ctx.configSafe.has(name)) {
     return { decision: "allow", reason: `safe: ${name}` }
@@ -308,10 +321,14 @@ const INSTALL_FOLDERS = [
   // Under the home folder: version managers, caches, Xcode's tools.
   /\/\.(?:bun|local|cargo|deno|volta|fnm|nvm|rbenv|pyenv|asdf|mise|go|railway|metamax)\//,
   /\/(?:Library|Caches|Developer|share|installs|shims)\//,
-  // A project's own tools: node_modules/.bin, a Python environment, bin/.
-  /\/\.bin\//, /\/\.?venv[\w.-]*\/bin\//, /\/bin\/[\w-]+$/,
+  // A project's own tools: node_modules/.bin, a Python environment.
+  /\/\.bin\//, /\/\.?venv[\w.-]*\/bin\//,
 ]
-const isInstalled = (path: string): boolean => INSTALL_FOLDERS.some((folder) => folder.test(expandTilde(path)))
+/** A project's bin/ counts too, but not one in a temp folder. */
+const isInstalled = (path: string): boolean => {
+  const full = expandTilde(path)
+  return INSTALL_FOLDERS.some((folder) => folder.test(full)) || (/\/bin\/[\w-]+$/.test(full) && !isScratchDir(dirname(full)))
+}
 
 /** Options of safe commands that name a program to run. */
 const RUNS_A_PROGRAM: Record<string, RegExp> = {

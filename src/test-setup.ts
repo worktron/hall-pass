@@ -12,5 +12,10 @@
  * so the timeout must be set here via setDefaultTimeout().
  */
 import { setDefaultTimeout } from "bun:test"
+import { ensurePinnedShfmt } from "./shfmt-install.ts"
 
 setDefaultTimeout(20_000)
+
+// bin/ is not in git, so a checkout that only installs packages may hold an
+// older shfmt, whose trees these tests are not written for.
+await ensurePinnedShfmt({ log: () => {} })
