@@ -76,8 +76,11 @@ interface Line {
 
 /** What the line does to metamax's gate setting. */
 export function gateWrite(ast: unknown, command: string, options: { shfmtBin: string; port?: string }): GateVerdict {
-  return scan(ast, new Map(), { ...options, mentions: /settings\/+gate/.test(command), read: new Set() }, 0)
+  return scan(ast, new Map(), { ...options, mentions: /settings\/+gate/.test(unquoted(command)), read: new Set() }, 0)
 }
+
+/** Text without the quoting and percent escapes a word can be broken up with, for a look at what it may name. */
+const unquoted = (text: string): string => text.replace(/['"\\]/g, "").replace(/%([2-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 
 function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
   let result: GateVerdict = null
@@ -89,7 +92,7 @@ function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
 }
 
 function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): GateVerdict {
-  const ast = shellWords(tree)
+  const ast = shellWords(tree, depth > 0)
   const commands = extractCommandInfos(ast)
   const values: PossibleValues = new Map(outer)
   for (const [name, list] of possibleValues(ast)) values.set(name, [...new Set([...(outer.get(name) ?? []), ...list])])
@@ -100,6 +103,11 @@ function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): 
 
 type Node = Record<string, unknown>
 
+/** The characters used as marks, as they could be typed on the line. */
+const MARKS = /[\x01-\x07]/g
+/** In a script inside the line, ANY is this check's own: a variable of the outer line nobody could read. */
+const MARKS_INSIDE = /[\x02-\x07]/g
+
 /**
  * A copy of the tree with its words as the shell makes them, which the plain
  * text the parser renders cannot say: a brace group outside quotes is as many
@@ -108,19 +116,26 @@ type Node = Record<string, unknown>
  * address would read as -x's value), and END closes each variable's name.
  * variants() takes both marks out again.
  */
-function shellWords(tree: unknown): unknown {
+function shellWords(tree: unknown, inside: boolean): unknown {
   const ast = structuredClone(tree)
   walk(ast, (n) => {
-    // The characters used as marks, typed on the line, would be taken for them.
-    if (typeof n.Value === "string") n.Value = n.Value.replace(/[\x01-\x07]/g, "")
+    if (typeof n.Value === "string") n.Value = n.Value.replace(inside ? MARKS_INSIDE : MARKS, "")
   })
   walk(ast, (n) => {
-    if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
-      n.Args = (n.Args as Node[]).flatMap(braceWords).map((word) => (extractWordValue(word) === null ? { Parts: [{ Type: "SglQuoted", Value: EMPTY }] } : word))
+    // A word that was split stays on the node, whole: what runs inside it is found there, once.
+    const whole: Node[] = []
+    const split = (word: Node): Node[] => {
+      const words = braceWords(word)
+      if (words[0] !== word) whole.push(word)
+      return words
     }
-    if (n.Type === "WordIter" && Array.isArray(n.Items)) n.Items = (n.Items as Node[]).flatMap(braceWords)
-    const elements = (n.Array as { Elems?: Array<{ Value?: Node }> } | undefined)
-    if (elements?.Elems) elements.Elems = elements.Elems.flatMap((e) => (e.Value ? braceWords(e.Value).map((Value) => ({ ...e, Value })) : [e]))
+    if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
+      n.Args = (n.Args as Node[]).flatMap(split).map((word) => (extractWordValue(word) === null ? { Parts: [{ Type: "SglQuoted", Value: EMPTY }] } : word))
+    }
+    if (n.Type === "WordIter" && Array.isArray(n.Items)) n.Items = (n.Items as Node[]).flatMap(split)
+    const elements = n.Array as { Elems?: Array<{ Value?: Node }> } | undefined
+    if (elements?.Elems) elements.Elems = elements.Elems.flatMap((e) => (e.Value ? split(e.Value).map((Value) => ({ ...e, Value })) : [e]))
+    if (whole.length > 0) n.SplitWords = whole
   })
   walk(ast, (n) => {
     if (!Array.isArray(n.Parts)) return
@@ -131,19 +146,19 @@ function shellWords(tree: unknown): unknown {
 
 /** The words the shell makes of one word's brace groups. Quoted text, escapes and expansions go through whole, so only bare braces and commas count. */
 function braceWords(word: Node): Node[] {
-  const whole: Node[] = []
+  const kept: Node[] = []
   const text = ((word.Parts as Node[] | undefined) ?? []).flatMap((part) =>
     part.Type === "Lit" ? String(part.Value ?? "").split(/(\\[\s\S])/).map((s, i) => (i % 2 ? keep({ ...part, Value: s }) : s)) : [keep(part)]).join("")
-  function keep(part: Node): string { return `\x07${whole.push(part) - 1}\x07` }
+  function keep(part: Node): string { return `\x07${kept.push(hollow(part)) - 1}\x07` }
   const words = braces(text, false)
   if (words.length === 1 && words[0] === text) return [word]
   // An empty choice, {,x}, is no word at all.
-  return words.filter((w) => w !== "").map((w, copy) => ({
-    Parts: w.split(/\x07(\d+)\x07/).flatMap((s, i) => (i % 2 ? [copy === 0 ? whole[Number(s)]! : hollow(whole[Number(s)]!)] : s ? [{ Type: "Lit", Value: s }] : [])),
+  return words.filter((w) => w !== "").map((w) => ({
+    Parts: w.split(/\x07(\d+)\x07/).flatMap((s, i) => (i % 2 ? [kept[Number(s)]!] : s ? [{ Type: "Lit", Value: s }] : [])),
   }))
 }
 
-/** A part that renders the same without the commands inside it: the first copy of a word keeps those, so they are read once. */
+/** A part that renders the same without the commands inside it, so splitting a word does not multiply them. */
 function hollow(part: Node): Node {
   if (part.Type === "DblQuoted") return { ...part, Parts: ((part.Parts as Node[] | undefined) ?? []).map(hollow) }
   if (part.Type === "Lit" || part.Type === "SglQuoted") return part
@@ -188,7 +203,7 @@ function walk(node: unknown, visit: (n: Record<string, unknown>) => void): void 
 
 /** Every way to pick one option for each word, at most MAX_VARIANTS, the options that could name the gate or a method first. */
 function combine(options: string[][][]): string[][] {
-  const tells = (words: string[]) => Number(words.some((w) => /gate|^-|^(?:PUT|POST|PATCH|DELETE)$/i.test(w)))
+  const tells = (words: string[]) => Number(words.some((w) => /gate|^-|^(?:PUT|POST|PATCH|DELETE)$/i.test(w.replaceAll(END, ""))))
   let results: string[][] = [[]]
   for (const choices of options) {
     if (choices.length === 1) { for (const r of results) r.push(...choices[0]!); continue }
@@ -253,7 +268,7 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
   if (runner >= 0) {
     const rest = words.slice(runner + 1)
     for (const script of [...rest, ...(SCRIPT_JOINERS.has(names[runner]!) ? [rest.join(" ")] : []), unmarked(command.stdin ?? "")]) {
-      if (!/curl|wget/i.test(script) || !/\s/.test(script) || line.read.has(script)) continue
+      if (!/curl|wget|[$`]/i.test(unquoted(script)) || !/\s/.test(script) || line.read.has(script)) continue
       line.read.add(script)
       if (depth >= MAX_DEPTH) { verdicts.push("unclear"); continue }
       const ast = parse(script, line.shfmtBin)
@@ -375,7 +390,8 @@ function curlRequests(args: string[]): Request[] {
       else if (name === "config" || name === "K") r.loose = true
     },
     flag(name) {
-      if (["get", "G", "head", "I"].includes(name)) { asksToRead = true; r.implied = "GET" }
+      // An upload stays one: curl sends -T with -G as a PUT.
+      if (["get", "G", "head", "I"].includes(name)) { asksToRead = true; if (r.implied !== "PUT") r.implied = "GET" }
       else if (name === "next" || name === ":") { asksToRead = false; requests.push(r = { urls: [] }) }
     },
     address(word) {
