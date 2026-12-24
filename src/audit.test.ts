@@ -1,7 +1,8 @@
 import { describe, test, expect, beforeEach, afterEach } from "bun:test"
 import { createAudit, findDecision, pruneAuditArchives, readAuditLog, AUDIT_MAX_BYTES } from "./audit.ts"
 import { mkdirSync, readdirSync, writeFileSync } from "fs"
-import type { HallPassConfig } from "./config.ts"
+import { loadConfig, type HallPassConfig } from "./config.ts"
+import { decide, findShfmt } from "./decide.ts"
 import { resolve } from "path"
 import { mkdtemp, rm } from "fs/promises"
 import { tmpdir } from "os"
@@ -385,5 +386,59 @@ describe("findDecision", () => {
     const auditPath = resolve(tmpDir, "audit.jsonl")
     writeFileSync(auditPath, JSON.stringify({ ts: "t", event: "decision", tool_use_id: "toolu_p", decision: "pass" }) + "\n")
     expect(findDecision(auditPath, "toolu_p")).toEqual({ decision: "pass", layer: null, reason: null })
+  })
+})
+
+describe("a key typed into a command", () => {
+  let tmpDir: string
+  let auditPath: string
+  // Made up and assembled at run time, so no key-shaped string sits in the repository.
+  const key = ["sk", "ant", "api03", "Ab1_".repeat(23) + "AA"].join("-")
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(resolve(tmpdir(), "hall-pass-audit-key-"))
+    auditPath = resolve(tmpDir, "audit.jsonl")
+  })
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true })
+  })
+
+  async function judge(tool: string, command: string) {
+    const base = await loadConfig()
+    const config = { ...base, audit: { enabled: true, path: auditPath, keep_days: 60 } }
+    const decision = await decide(tool, { command }, { config, shfmtBin: findShfmt(), debug: () => {}, audit: createAudit(config, { tool_use_id: "toolu_key" }) })
+    const text = await Bun.file(auditPath).text()
+    expect(text.includes(key.slice(0, 14))).toBe(false)
+    return { decision, entry: JSON.parse(text.trim().split("\n").at(-1)!) }
+  }
+
+  test("is judged as typed and kept as [redacted] when it stops the command", async () => {
+    const { decision, entry } = await judge("Bash", `curl -H "x-api-key: ${key}" https://api.anthropic.com/v1/models`)
+    expect(decision.decision).toBe("ask")
+    expect(entry).toMatchObject({
+      input: 'curl -H "x-api-key: [redacted]" https://api.anthropic.com/v1/models',
+      decision: "prompt",
+      reason: "secret: Anthropic API key",
+      layer: "secrets",
+      tool_use_id: "toolu_key",
+    })
+  })
+
+  test("is kept as [redacted] when the command is allowed", async () => {
+    const { decision, entry } = await judge("Bash", "echo TWILIO_AUTH_TOKEN=0123456789abcdef0123456789abcdef")
+    expect(decision.decision).toBe("allow")
+    expect(entry.input).toBe("echo TWILIO_AUTH_TOKEN=[redacted]")
+  })
+
+  test("is kept as [redacted] in a patch that cannot be read", async () => {
+    const { entry } = await judge("apply_patch", `not a patch ${key}`)
+    expect(entry.input).toBe("not a patch [redacted]")
+  })
+
+  test("is kept as [redacted] in a native prompt's message", async () => {
+    createAudit(makeConfig(true, auditPath)).event("native-prompt", { message: `Permission needed to run: Bash(echo ${key})` })
+    // The key runs to the closing bracket, which stays.
+    expect(JSON.parse(await Bun.file(auditPath).text()).message).toBe("Permission needed to run: Bash(echo [redacted])")
   })
 })

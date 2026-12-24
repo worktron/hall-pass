@@ -26,6 +26,7 @@ import { createDebug } from "./debug.ts"
 import { createAudit, type AuditContext } from "./audit.ts"
 import { decide, findShfmt, type HookDecision } from "./decide.ts"
 import { createDiag } from "./diag.ts"
+import { redactedStart } from "./redact.ts"
 
 // Diagnostic log — /tmp/hall-pass-diag.log, capped; see diag.ts.
 const diag = createDiag()
@@ -100,7 +101,7 @@ try {
   }
   if (hookEvent === "Notification") {
     const message = (parsed?.message as string) ?? ""
-    diag(`NATIVE-PROMPT ${message.slice(0, 120)}`)
+    diag(`NATIVE-PROMPT ${redactedStart(message, 120)}`)
     createAudit(await loadConfig(), ctx).event("native-prompt", { message })
     process.exit(0)
   }
@@ -110,7 +111,7 @@ try {
 }
 
 const command = (toolInput.command as string) ?? ""
-diag(`tool=${toolName} cmd=${command.slice(0, 80)} keys=${Object.keys(toolInput).join(",")} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
+diag(`tool=${toolName} cmd=${redactedStart(command, 80)} keys=${Object.keys(toolInput).join(",")} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
 
 // -- Load config, wire up debug/audit, decide, emit --
 

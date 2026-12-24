@@ -24,6 +24,7 @@ import { literalVariables } from "./vars.ts"
 import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
+import { redactedStart } from "./redact.ts"
 import { detectExfilDomain } from "./network.ts"
 import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
@@ -186,7 +187,7 @@ export async function decide(
     const files = parseApplyPatch(command)
     if (files === null) {
       debug("apply_patch", "no *** Begin Patch marker")
-      audit.log({ tool: toolName, input: command.slice(0, 200), decision: "pass", reason: "unparseable patch", layer: "paths" })
+      audit.log({ tool: toolName, input: redactedStart(command, 200), decision: "pass", reason: "unparseable patch", layer: "paths" })
       return pass("apply_patch: no patch found in input")
     }
     const paths = files.map((f) => (f.movedTo ? `${f.path} -> ${f.movedTo}` : f.path)).join(", ")

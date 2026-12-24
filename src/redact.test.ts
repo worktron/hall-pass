@@ -1,0 +1,189 @@
+// Key-shaped text blanked out of what the audit log and the diagnostic log keep.
+// If this regressed, a key typed into a command would sit in the log in plain
+// text for as long as the archives are kept. The cases are metamax's
+// (server/lib/redact-secrets.test.ts), as the rules are.
+//
+// Every key here is made up and assembled at run time, so no key-shaped string
+// sits in the repository. Assertions compare whole strings or booleans and
+// never print a key: a failing test names the case, not the value.
+import { describe, expect, test } from 'bun:test'
+import { REDACTED, redactSecrets, redactedStart } from './redact'
+
+const run = (alphabet: string, n: number): string => Array.from({ length: n }, (_, i) => alphabet[(i * 7 + 3) % alphabet.length]).join('')
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+const URLSAFE = ALNUM + '_-'
+const B64 = ALNUM + '+/'
+
+/** One made-up token per shape, in today's format. */
+const TOKENS: Record<string, string> = {
+  'Anthropic API key': ['sk', 'ant', 'api03', run(URLSAFE, 93) + 'AA'].join('-'),
+  'Anthropic user key': ['sk', 'ant', 'usr', run(URLSAFE, 95)].join('-'),
+  'Anthropic admin key': ['sk', 'ant', 'admin01', run(URLSAFE, 93)].join('-'),
+  'OpenAI project key': ['sk', 'proj', run(URLSAFE, 120)].join('-'),
+  'OpenAI legacy key': ['sk', run(ALNUM, 48)].join('-'),
+  'GitHub personal token': 'ghp' + '_' + run(ALNUM, 36),
+  'GitHub OAuth token': 'gho' + '_' + run(ALNUM, 36),
+  'GitHub fine-grained token': 'github' + '_pat_' + run(ALNUM + '_', 82),
+  // The 2026 stateless app token: app id, underscore, a JWT with two dots.
+  'GitHub app token': 'ghs' + '_' + '123456_' + [run(URLSAFE, 36), run(URLSAFE, 300), run(URLSAFE, 86)].join('.'),
+  // Base64 with + / and padding, as 1Password's own example is.
+  '1Password service account token': 'ops' + '_' + 'eyJ' + run(B64, 320) + '==',
+  'Slack bot token': ['xoxb', '1234567890', '1234567890123', run(ALNUM, 24)].join('-'),
+  'Slack app token': ['xapp', '1', 'A0123456789', run(ALNUM, 40)].join('-'),
+  'Google API key': 'AI' + 'za' + run(URLSAFE, 35),
+  'Google OAuth token': 'ya' + '29.' + run(URLSAFE, 150),
+  'Google client secret': 'GOC' + 'SPX-' + run(URLSAFE, 28),
+  'Stripe live key': 'sk' + '_live_' + run(ALNUM, 99),
+  'Stripe webhook secret': 'wh' + 'sec_' + run(ALNUM, 32),
+  'Clerk secret key': 'sk' + '_test_' + run(ALNUM, 40),
+  'AWS access key id': 'AK' + 'IA' + run('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', 16),
+  'AWS temporary key id': 'AS' + 'IA' + run('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', 16),
+}
+
+describe('redactSecrets: a key is blanked whole, by its prefix', () => {
+  for (const [name, token] of Object.entries(TOKENS)) {
+    test(`${name}, alone and inside a command`, () => {
+      expect(redactSecrets(token) === REDACTED).toBe(true)
+      const cmd = `curl -s -H 'x-api-key: ${token}' https://example.com/v1 && echo ${token}; FOO=${token} bun run x`
+      const out = redactSecrets(cmd)
+      expect(out.includes(token.slice(8))).toBe(false)
+      expect(out.startsWith("curl -s -H 'x-api-key: [redacted]' https://example.com/v1 && echo [redacted]; FOO=[redacted] bun run x")).toBe(true)
+    })
+  }
+
+  test('a key the log cut partway through is still blanked, fragment and all', () => {
+    for (const [name, token] of Object.entries(TOKENS)) {
+      if (name === 'OpenAI legacy key' || name.startsWith('AWS')) continue // their shape needs the length
+      const cut = `export X=1 && echo ${token.slice(0, 12)}`
+      expect([name, redactSecrets(cut) === 'export X=1 && echo [redacted]']).toEqual([name, true])
+    }
+  })
+
+  test('the bare Anthropic prefix, as a grep pattern writes it, is blanked too', () => {
+    expect(redactSecrets(`grep -c '${'sk-ant-'}api03-\\|${'sk-ant-'}usr-' log`)).toBe(`grep -c '[redacted]\\|[redacted]' log`)
+  })
+})
+
+describe('redactSecrets: the other shapes', () => {
+  test('a private key block, PGP or PEM, ended or cut off', () => {
+    const body = run(B64, 200)
+    expect(redactSecrets(`cat <<EOF\n-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\nEOF`)).toBe(`cat <<EOF\n${REDACTED}\nEOF`)
+    expect(redactSecrets(`echo '-----BEGIN PGP PRIVATE KEY BLOCK-----\n${body}`)).toBe(`echo '${REDACTED}`)
+  })
+
+  test('a bearer token keeps the word, in any case', () => {
+    const tok = run(URLSAFE + '.', 40)
+    expect(redactSecrets(`curl -H "Authorization: Bearer ${tok}" x`)).toBe('curl -H "Authorization: Bearer [redacted]" x')
+    expect(redactSecrets(`curl -H 'authorization: bearer ${tok}' x`)).toBe("curl -H 'authorization: bearer [redacted]' x")
+  })
+
+  test('a password in a web address keeps the user name', () => {
+    expect(redactSecrets(`git push https://anthony:${run(ALNUM, 20)}@github.com/o/r.git`)).toBe('git push https://anthony:[redacted]@github.com/o/r.git')
+    expect(redactSecrets(`psql postgres://app:${run(ALNUM, 12)}@localhost:5432/db`)).toBe('psql postgres://app:[redacted]@localhost:5432/db')
+  })
+
+  test('a Slack webhook address loses its path', () => {
+    expect(redactSecrets(`curl https://hooks.slack.com/services/T0/B0/${run(ALNUM, 24)} -d x`)).toBe('curl https://hooks.slack.com/services/[redacted] -d x')
+  })
+
+  test('a value named as a secret is blanked, the name kept', () => {
+    const v = run(ALNUM, 16)
+    expect(redactSecrets(`GODADDY_API_SECRET=${v} bun x`)).toBe('GODADDY_API_SECRET=[redacted] bun x')
+    expect(redactSecrets(`export DB_PASSWORD="${v}"`)).toBe('export DB_PASSWORD="[redacted]"')
+    expect(redactSecrets(`curl 'https://x.test/?api_key=${v}&q=1'`)).toBe("curl 'https://x.test/?api_key=[redacted]&q=1'")
+    expect(redactSecrets(`--token=${v}`)).toBe('--token=[redacted]')
+    expect(redactSecrets(`curl -H 'x-api-key: ${run(ALNUM, 32)}' x`)).toBe("curl -H 'x-api-key: [redacted]' x")
+    expect(redactSecrets(`TWILIO_AUTH_TOKEN: ${run(ALNUM, 32)}`)).toBe('TWILIO_AUTH_TOKEN: [redacted]')
+  })
+
+  test('a token-shaped value after a flag that names a secret and a space is blanked, the flag kept', () => {
+    const v = run(ALNUM, 32)
+    expect(redactSecrets(`curl --api-key ${v} https://example.com`)).toBe('curl --api-key [redacted] https://example.com')
+    expect(redactSecrets(`tool --token  '${v}' run`)).toBe("tool --token  '[redacted]' run")
+    expect(redactSecrets(`mysql --password ${run(URLSAFE, 20)} db`)).toBe('mysql --password [redacted] db')
+  })
+
+  test('after a flag and a space, a path, a variable, a reference or a short word stays', () => {
+    for (const s of [
+      'gh auth token --user worktron',
+      'tool --key-file ~/keys/service-account.json',
+      'tool --key-file ./config/service-account.json',
+      'curl --api-key $API_KEY https://example.com',
+      'op read --token op://agents/GoDaddy API/key',
+      'git config --get user.signingkey',
+      'jq --arg key name file.json',
+    ]) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('after a colon only a token-shaped value is blanked: prose and labels stay', () => {
+    // hall-pass's own reasons, and a script printing facts about a key.
+    for (const s of ['secret: GitHub token', 'secret: private key', 'keyLength: 64, keyLines: 3', 'secrets: none found']) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('a review finding id after a thread named for keys stays; anything longer than the id is blanked', () => {
+    for (const s of ['back-forward-keys: 20261215123456-1', 'back-forward-keys: 20261215123456-1, 20261215123456-12']) expect(redactSecrets(s)).toBe(s)
+    expect(redactSecrets(`api-key: 20261215123456-1${run(ALNUM, 8)}`)).toBe('api-key: [redacted]')
+    expect(redactSecrets('api-key: 20261215123456-1.5')).toBe('api-key: [redacted]')
+    expect(redactSecrets('api-key: 202612151234567890')).toBe('api-key: [redacted]')
+    expect(redactSecrets("curl -H 'x-api-key: 20261215123456-12345678901234567890'")).toBe("curl -H 'x-api-key: [redacted]'")
+    expect(redactSecrets('api-key: 20261215123456-1234')).toBe('api-key: [redacted]')
+    expect(redactSecrets('api-key: 98765432109876-1')).toBe('api-key: [redacted]')
+  })
+})
+
+describe('redactSecrets: what is not a key stays as it is', () => {
+  test('a variable or a 1Password reference is where a secret lives, not the secret', () => {
+    for (const s of [
+      'ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY bun run dev',
+      'export GH_TOKEN="$(gh auth token --user worktron)"',
+      'SECRET=op://agents/GoDaddy API/secret op run -- x',
+      'curl -H "Authorization: Bearer $TOKEN" x',
+    ]) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('ordinary commands are untouched', () => {
+    for (const s of [
+      'git push origin main',
+      'pip install scikit-learn sk-learn',
+      'bun test server/live/approvals.test.ts',
+      'cd /Users/x/.metamax/worktrees/metamax/task-list && git status',
+      'gh pr view 12 --json title',
+      'op read op://agents/GoDaddy API/key',
+    ]) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('blanking twice changes nothing more', () => {
+    const once = redactSecrets(`ANTHROPIC_API_KEY=${TOKENS['Anthropic API key']} x`)
+    expect(redactSecrets(once)).toBe(once)
+  })
+})
+
+describe('redactSecrets: a quote or spaces between the name and the value', () => {
+  const v = run(ALNUM, 32)
+
+  test('a JSON body, its quotes escaped or not', () => {
+    expect(redactSecrets(`curl -d '{"auth_token": "${v}"}' x`)).toBe(`curl -d '{"auth_token": "[redacted]"}' x`)
+    expect(redactSecrets(`curl -d "{\\"api_key\\":\\"${v}\\"}" x`)).toBe('curl -d "{\\"api_key\\":\\"[redacted]\\"}" x')
+  })
+
+  test('an assignment with spaces', () => {
+    expect(redactSecrets(`python3 -c 'API_KEY = "${v}"'`)).toBe(`python3 -c 'API_KEY = "[redacted]"'`)
+  })
+
+  test('a short value, code and a reference stay', () => {
+    for (const s of ['{"key": "name"}', 'sort(key = lambda x: x[0])', 'const token = readToken()', '{"token": "op://agents/GoDaddy API/key"}']) expect(redactSecrets(s)).toBe(s)
+  })
+})
+
+test('a key right after a typed \\n is blanked', () => {
+  expect(redactSecrets(`printf 'x\\n${TOKENS['Anthropic API key']}' > f`)).toBe("printf 'x\\n[redacted]' > f")
+})
+
+test('a command sent as a list of words is read as text, not an error', () => {
+  expect(redactedStart(['bash', '-lc', 'ls'], 80)).toBe('bash,-lc,ls')
+})
+
+test('a log line cut short keeps no start of a key', () => {
+  const lead = 'curl https://api.example.com/v1/items --api-key '
+  expect(redactedStart(`${lead}${run(ALNUM, 32)}`, lead.length + 10)).toBe(`${lead}[redacted]`)
+})
