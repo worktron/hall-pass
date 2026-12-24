@@ -9,6 +9,7 @@ import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
 import { gitTracksFile } from "./repo.ts"
 import { basename, dirname, extname, resolve } from "path"
+import { lstatSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 
 export interface PathDecision {
@@ -83,6 +84,18 @@ function isTrackedSourceCode(filePath: string): boolean {
 }
 
 /**
+ * True for the files directly in ~/.ssh that hold no secret: public keys, the
+ * known hosts and the client's config. A symlink could lead to a private key,
+ * so it does not count, and neither does a name the shell would still expand.
+ */
+function isPublicSshFile(filePath: string): boolean {
+  const resolved = resolve(expandTilde(filePath))
+  if (dirname(resolved) !== expandTilde("~/.ssh")) return false
+  if (!/^(?:[\w@.-]+\.pub|known_hosts[\w.-]*|(?:[\w-]+\.)?config)$/.test(basename(resolved))) return false
+  try { return !lstatSync(resolved).isSymbolicLink() } catch { return true }
+}
+
+/**
  * Check a single file path against protection rules.
  */
 export function checkFilePath(
@@ -92,10 +105,12 @@ export function checkFilePath(
 ): PathDecision {
   // Check protected paths — block ALL operations
   const exempt = config.paths.exempt_tracked_source_code ?? []
+  const publicRead = config.paths.exempt_public_ssh ?? []
   let trackedSourceCode: boolean | undefined
   for (const pattern of config.paths.protected) {
     if (matchesPattern(filePath, pattern)) {
       if (exempt.includes(pattern) && (trackedSourceCode ??= isTrackedSourceCode(filePath))) continue
+      if (operation === "read" && publicRead.includes(pattern) && isPublicSshFile(filePath)) continue
       return { allowed: false, reason: `matches protected path ${pattern}` }
     }
   }
@@ -128,6 +143,19 @@ function getOperationType(commandName: string): "read" | "write" | "delete" {
   return "write"
 }
 
+/** xxd options whose value is the next word, so not a file. */
+const XXD_VALUE_OPTIONS = /^-(?:c|cols|g|groupsize|l|len|n|name|o|s|seek|R)$/
+
+/** The words of a reading command that name a file it writes: `xxd in out`, `less -o log in`. */
+function writtenWords(name: string, args: string[]): Set<number> {
+  const written = args.flatMap((_, i) => (name === "less" && /^-(?:[a-zA-Z]*[oO]|-(?:log-file|LOG-FILE))$/.test(args[i - 1] ?? "") ? [i] : []))
+  if (name === "xxd") {
+    const files = args.flatMap((arg, i) => (arg.startsWith("-") && arg !== "-") || XXD_VALUE_OPTIONS.test(args[i - 1] ?? "") ? [] : [i])
+    written.push(...files.slice(1))
+  }
+  return new Set(written)
+}
+
 /**
  * What xargs adds to its command's words at run time (the xargs inspector),
  * as a value nobody can read. A file command reading it was always allowed
@@ -149,14 +177,15 @@ export function checkCommandPaths(
   const operation = getOperationType(commandInfo.name)
   // args[0] is the command name itself, skip it
   const args = commandInfo.args.slice(1)
+  const written = writtenWords(commandInfo.name, args)
   let unknown: string | undefined
 
-  for (const arg of args) {
+  for (const [i, arg] of args.entries()) {
     if (arg.startsWith("-")) continue // skip flags
     if (strict && arg.replaceAll(XARGS_INPUT, "").includes("$")) unknown ??= arg
     if (!looksLikePath(arg)) continue
 
-    const decision = checkFilePath(arg, operation, config)
+    const decision = checkFilePath(arg, written.has(i) ? "write" : operation, config)
     if (!decision.allowed) return decision
   }
 

@@ -59,8 +59,10 @@ const SHELL_MANAGED = new Set([
   "IFS", "HOSTNAME", "SHLVL", "DIRSTACK",
 ])
 
+const isShellManaged = (name: string): boolean => SHELL_MANAGED.has(name) || name.startsWith("BASH")
+
 /** Builtins that run a string or a file as shell code: anything could be assigned. */
-const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "fc"])
+const EVALUATORS = new Set(["eval", "source", ".", "trap", "alias", "enable", "fc", "let"])
 
 /** Builtins that write a variable named by an argument (printf only with -v: writesWithV). */
 const VARIABLE_WRITERS = new Set(["read", "mapfile", "readarray", "getopts", "unset", "wait"])
@@ -76,6 +78,22 @@ const ARITHMETIC_NODES = new Set(["ArithmCmd", "ArithmExp", "LetClause", "CStyle
  * as the pinned shfmt numbers them; vars.test.ts checks each one.
  */
 export const ARITHMETIC_TESTS: ReadonlySet<number> = new Set([133, 134, 135, 136, 137, 138])
+
+/** `[[ -v name ]]`, as the pinned shfmt numbers it; vars.test.ts checks it. */
+export const VARIABLE_SET_TEST = 127
+
+/** `${X@P}`, which runs X as a prompt string: `$(...)` and arithmetic in it too. The pinned shfmt's number for the `@`. */
+export const TRANSFORM = 100
+
+/** A variable's name with a subscript, which is arithmetic unless it is a plain number, @ or *; `-va[X]` is printf's. */
+const ARITHMETIC_SUBSCRIPT = /^(?:-\w)?[A-Za-z_]\w*\[(?!(?:\d+|@|\*)\])/
+
+/**
+ * A declaration's word that makes its values more than text: -n (a value
+ * names a variable), -i (arithmetic), -a and -A (a quoted `([X]=1)` is an
+ * array), or a subscript anywhere in it, in quotes too.
+ */
+const DECLARED_CODE = /^[-+]\w*[niaA]|\[(?!(?:\d+|@|\*)\])/
 
 /** ParamExp fields that make it more than a read of the value. */
 const EXPANSION_FIELDS = ["Excl", "Length", "Width", "Index", "Slice", "Repl", "Names", "Exp", "NestedParam"]
@@ -125,7 +143,8 @@ export function literalVariables(ast: unknown, landing?: LandingVars): Map<strin
   if (vars.size === 0 && evals.size === 0) return vars
 
   const scan = scanWriters(ast, vars, evals)
-  if (scan.unbounded) return new Map()
+  // With another IFS, the values split elsewhere than they read.
+  if (scan.unbounded || scan.assigns.has("IFS")) return new Map()
   for (const name of vars.keys()) if (dropped(scan, name)) vars.delete(name)
 
   if (landing && scan.landingEnds.length > 0) {
@@ -151,7 +170,7 @@ function candidates(ast: unknown): Map<string, LiteralVar> {
     if (typeof end !== "number") continue
     for (const assign of (cmd.Assigns as Node[] | undefined) ?? []) {
       const name = (assign.Name as Node | undefined)?.Value
-      if (typeof name !== "string" || SHELL_MANAGED.has(name) || name.startsWith("BASH")) continue
+      if (typeof name !== "string" || isShellManaged(name)) continue
       if (assign.Append || assign.Naked || assign.Array || assign.Index || !assign.Value) continue
       const value = literalText(assign.Value as Node)
       // An unquoted read would split on whitespace and glob on * ? [.
@@ -208,7 +227,8 @@ export function writesUnnamed(ast: unknown, inherited: ReadonlyMap<string, strin
     if (known.has(name) || !value.startsWith("/") || /[\s\\~*?[]/.test(value)) continue
     known.set(name, { value, after: -1, inherited: true })
   }
-  return scanWriters(ast, known, landingEvals).unbounded
+  const scan = scanWriters(ast, known, landingEvals)
+  return scan.unbounded || scan.assigns.has("IFS")
 }
 
 interface WriterScan {
@@ -235,12 +255,15 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const scan: WriterScan = { assigns: new Map(), doubted: new Set(), writerText: [], unbounded: false, landingEnds: [] }
   const reliedOn = new Set<string>()
   const isPath = (word: Node) => pathWord(word, known, reliedOn)
+  // `a=(); declare a="$V"`: a declaration may give an array a value that is code.
+  const arrays = new Set<string>()
+  const givenExpanded = new Set<string>()
 
   const countAssign = (assign: Node) => {
     const name = (assign.Name as Node | undefined)?.Value
     if (typeof name !== "string") return
     scan.assigns.set(name, (scan.assigns.get(name) ?? 0) + 1)
-    if (name === "IFS") scan.unbounded = true
+    if (assign.Array || assign.Index) arrays.add(name)
   }
 
   /**
@@ -251,9 +274,15 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   const writerArgs = (words: Node[]) => {
     for (const word of words) {
       const text = literalText(word)
-      if (text === null || NAME_EXPANSION.test(unquotedText(word))) scan.unbounded = true
+      if (text === null || NAME_EXPANSION.test(unquotedText(word)) || ARITHMETIC_SUBSCRIPT.test(text)) scan.unbounded = true
       else scan.writerText.push(text)
     }
+  }
+
+  /** A name a `-v` test looks up: its subscript is evaluated. */
+  const testsName = (word: Node | undefined) => {
+    const text = word ? literalText(word) : ""
+    if (text === null || ARITHMETIC_SUBSCRIPT.test(text)) scan.unbounded = true
   }
 
   const walk = (node: unknown): void => {
@@ -264,6 +293,10 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
     if (!node || typeof node !== "object") return
     const n = node as Node
     if (ARITHMETIC_NODES.has(n.Type as string)) scan.unbounded = true
+    // `${a[X]}`, `a[X]=1`, `a=([X]=1)`
+    const index = n.Index as Node | undefined
+    const indexText = index ? literalText(index) : ""
+    if (indexText === null || (indexText !== "" && !/^(\d+|@|\*)$/.test(indexText))) scan.unbounded = true
 
     switch (n.Type) {
       case "CallExpr": {
@@ -276,9 +309,10 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         const args = ((n.Args as Node[] | undefined) ?? []).slice(1)
         if (name === null || EVALUATORS.has(name)) scan.unbounded = true
         else if (VARIABLE_WRITERS.has(name) || (name === "printf" && writesWithV(n))) writerArgs(args)
+        else if (name === "test" || name === "[") args.forEach((arg, i) => { if (literalText(arg) === "-v") testsName(args[i + 1]) })
         else if (DECLARATIONS.has(name)) {
-          // -n and -i, as for a DeclClause below.
-          if (args.some((arg) => /^[-+].*[ni]/.test(literalText(arg) ?? ""))) scan.unbounded = true
+          // As for a DeclClause below.
+          if (args.some((arg) => DECLARED_CODE.test(literalText(arg) ?? ""))) scan.unbounded = true
           writerArgs(args)
         }
         break
@@ -293,13 +327,16 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
             const value = arg.Value as Node | undefined
             const text = value ? literalText(value) : null
             if (text !== null) scan.writerText.push(text)
+            // A quoted `([X]=1)` is an array when the variable already is one, as
+            // some of the shell's own are (DIRSTACK).
+            if (value && text === null) givenExpanded.add(String((arg.Name as Node).Value))
+            else if (text?.startsWith("(")) scan.unbounded = true
             continue
           }
           const word = arg.Value as Node | undefined
           const text = word ? literalText(word) : null
-          // `declare $V`, `export S{,}=x` (a brace or glob names more than its text),
-          // or -n (nameref) / -i (integer: assignments are arithmetic)
-          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || (/^[-+]/.test(text) && /[ni]/.test(text))) scan.unbounded = true
+          // `declare $V`, `export S{,}=x` (a brace or glob names more than its text)
+          if (text === null || NAME_EXPANSION.test(unquotedText(word!)) || DECLARED_CODE.test(text)) scan.unbounded = true
           else scan.writerText.push(text)
         }
         break
@@ -311,6 +348,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         // coproc NAME makes NAME an array of file descriptors.
         const word = n.Name as Node | undefined
         const name = word ? literalText(word) : ""
+        arrays.add(name || "COPROC")
         if (name === null) scan.unbounded = true
         else if (name) scan.doubted.add(name)
         break
@@ -323,19 +361,24 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
       case "ParamExp": {
         const name = (n.Param as Node | undefined)?.Value
         if (typeof name === "string" && !isPlainRead(n)) scan.doubted.add(name)
-        // An index is arithmetic unless it is a plain number, @ or *.
-        const index = n.Index as Node | undefined
-        const indexText = index ? literalText(index) : ""
-        if (n.Slice !== undefined || indexText === null || (indexText !== "" && !/^(\d+|@|\*)$/.test(indexText))) {
-          scan.unbounded = true
-        }
+        // `${a[0]:=1}` makes a an array.
+        if (typeof name === "string" && index) arrays.add(name)
+        // `${!P}` reads the name in P, its subscript too.
+        const applied = n.Exp as Node | undefined
+        const asPrompt = applied?.Op === TRANSFORM && literalText(applied.Word as Node) === "P"
+        if (n.Slice !== undefined || asPrompt || (n.Excl && !n.Names && indexText === "")) scan.unbounded = true
         break
       }
+      case "UnaryTest":
+        if (n.Op === VARIABLE_SET_TEST) testsName(n.X as Node | undefined)
+        break
     }
 
     // A redirect `{S}>file` stores the file descriptor it opens in S.
     const fd = (n.N as Node | undefined)?.Value
     if (typeof fd === "string" && fd.startsWith("{")) scan.doubted.add(fd.slice(1, -1))
+    // `{q[X]}>file` does too, and evaluates X; shfmt reads the braces as an argument.
+    if (n.Type === "CallExpr" && ((n.Args as Node[] | undefined) ?? []).some((arg) => /^\{\w+\[.*\]\}$/.test(unquotedText(arg)))) scan.unbounded = true
 
     for (const value of Object.values(n)) {
       if (value && typeof value === "object") walk(value)
@@ -343,6 +386,9 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
   }
 
   walk(ast)
+  // Nothing makes a variable an array without naming it in one of these.
+  const mayBeArray = (name: string) => arrays.has(name) || isShellManaged(name) || scan.writerText.some((text) => text.includes(name))
+  if ([...givenExpanded].some(mayBeArray)) scan.unbounded = true
   if (scan.writerText.some((text) => text.includes("IFS"))) scan.unbounded = true
   for (const name of reliedOn) if (dropped(scan, name, known.get(name)?.inherited)) scan.unbounded = true
   if (scan.landingEnds.length > 0 && dropped(scan, "METAMAX_HOME", true)) scan.unbounded = true

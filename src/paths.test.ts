@@ -214,6 +214,13 @@ describe("checkCommandPaths", () => {
     expect(checkCommandPaths(cmd, config).allowed).toBe(false)
   })
 
+  test("a reader's output file is a write: xxd's second file, less -o", () => {
+    const config = makeConfig({ read_only: ["**/.env"] })
+    const judge = (...args: string[]) => checkCommandPaths({ assigns: [], name: args[0]!, args }, config).allowed
+    for (const args of [["xxd", "in", "./.env"], ["xxd", "-r", "-c", "8", "in", "./.env"], ["xxd", "-", "./.env"], ["less", "-O", "./.env", "in"]]) expect(judge(...args)).toBe(false)
+    for (const args of [["xxd", "./.env"], ["xxd", "-l", "16", "./.env"], ["xxd", "./.env", "/tmp/out"], ["less", "-N", "./.env"]]) expect(judge(...args)).toBe(true)
+  })
+
   test("protected paths block even read commands", () => {
     const config = makeConfig({ protected: ["**/.env"] })
     const cmd: CommandInfo = { assigns: [], name: "cat", args: ["cat", "/project/.env"] }

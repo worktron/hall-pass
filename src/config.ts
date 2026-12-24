@@ -26,6 +26,8 @@ export interface HallPassConfig {
      * Absent means every protected match holds.
      */
     exempt_tracked_source_code?: string[];
+    /** Protected patterns that do not stop a READ of a public file in ~/.ssh (isPublicSshFile in paths.ts). Derived like the one above. */
+    exempt_public_ssh?: string[];
   };
   /**
    * keep_days: rotated archives dated more than this many days back are
@@ -82,6 +84,9 @@ export const DEFAULT_PROTECTED_PATHS = [
  */
 export const DEFAULT_EXEMPT_TRACKED_SOURCE_CODE = ["**/credentials*", "**/secret*"];
 
+/** The default patterns a public file in ~/.ssh matches; a user who lists one in their own config gets it back in full. */
+export const DEFAULT_EXEMPT_PUBLIC_SSH = ["~/.ssh/**", "**/*id_rsa*"];
+
 export const SOURCE_CODE_EXTENSIONS = new Set([
   ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
   ".py", ".rb", ".go", ".rs", ".swift", ".kt", ".java", ".scala",
@@ -99,6 +104,7 @@ const DEFAULT_CONFIG: HallPassConfig = {
     read_only: DEFAULT_READ_ONLY_PATHS,
     no_delete: [],
     exempt_tracked_source_code: DEFAULT_EXEMPT_TRACKED_SOURCE_CODE,
+    exempt_public_ssh: DEFAULT_EXEMPT_PUBLIC_SSH,
   },
   audit: {
     // On by default: decision + outcome entries power `bun run stats`
@@ -132,6 +138,7 @@ function expandConfigPaths(config: HallPassConfig): HallPassConfig {
       read_only: config.paths.read_only.map(expandTilde),
       no_delete: config.paths.no_delete.map(expandTilde),
       exempt_tracked_source_code: config.paths.exempt_tracked_source_code,
+      exempt_public_ssh: config.paths.exempt_public_ssh?.map(expandTilde),
     },
     audit: {
       ...config.audit,
@@ -183,6 +190,9 @@ function mergeConfig(
       read_only: [...defaults.paths.read_only, ...(paths?.read_only ?? [])],
       no_delete: [...defaults.paths.no_delete, ...(paths?.no_delete ?? [])],
       exempt_tracked_source_code: (defaults.paths.exempt_tracked_source_code ?? []).filter(
+        (pattern) => !(paths?.protected ?? []).includes(pattern),
+      ),
+      exempt_public_ssh: (defaults.paths.exempt_public_ssh ?? []).filter(
         (pattern) => !(paths?.protected ?? []).includes(pattern),
       ),
     },

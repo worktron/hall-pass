@@ -21,17 +21,22 @@
  * after a failed cd, so the starting directory drops out.
  */
 
-import { isAbsolute } from "path"
+import { basename, dirname, isAbsolute, join, resolve } from "path"
+import { realpathSync } from "fs"
 import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { writesUnnamed } from "./vars.ts"
+import { scanWriters, writesUnnamed } from "./vars.ts"
 
 export interface Scope {
   /** Every directory a relative path may be resolved against; null when a directory change cannot be placed. */
   places: string[] | null
   /** True when `$TMPDIR` is the hook's own TMPDIR: nothing in the script, or around it, can have set it. */
   tmpdirTrusted: boolean
+  /** True when nothing in the script, or around it, can have set the program `man` pages with (MANPAGER, PAGER), other than to `cat`. */
+  pagerTrusted: boolean
+  /** True when nothing in the script, or around it, mentions IFS other than in front of `read`: an unquoted value then splits at spaces and nowhere else. */
+  splitsOnSpaces: boolean
   /**
    * Where metamax lives (the hook's own METAMAX_HOME), when nothing in the
    * script, or around it, can have changed the variable; null otherwise or
@@ -42,7 +47,33 @@ export interface Scope {
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+}
+
+/**
+ * Where a literal path lands from every directory the script could be in, its
+ * folder's symlinks followed; null when it cannot be placed: a `..`, a
+ * variable other than a trusted `$TMPDIR`, a wildcard, a brace.
+ */
+export function landingsIn(raw: string, scope: Scope): string[] | null {
+  let path = raw
+  if (path.startsWith("$TMPDIR/")) {
+    const tmp = process.env.TMPDIR
+    if (!tmp || !scope.tmpdirTrusted) return null
+    path = tmp.replace(/\/+$/, "") + path.slice("$TMPDIR".length)
+  }
+  if (/[*?\[\]{}$`]/.test(path) || path.split("/").includes("..")) return null
+  path = expandTilde(path)
+  const landings = isAbsolute(path) ? [resolve(path)] : scope.places?.map((place) => resolve(place, path)) ?? null
+  return landings?.flatMap((landing) => [landing, realPath(landing)]) ?? null
+}
+
+/** The path with the symlinks of whatever part of it exists followed. */
+function realPath(path: string): string {
+  try { return realpathSync(path) } catch {
+    const parent = dirname(path)
+    return parent === path ? path : join(realPath(parent), basename(path))
+  }
 }
 
 type Node = Record<string, unknown>
@@ -56,6 +87,8 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
   return {
     places: placesOf(outer.places, ast, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
+    pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
+    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
   }
 }
@@ -163,6 +196,16 @@ function writesVariable(name: string, ast: unknown, text: string, inherited?: st
   const reads = new RegExp(`\\$${name}(?!\\w)|\\$\\{${name}\\}`, "g")
   if (spellsOtherwise(name, reads, ast)) return true
   return text.replace(reads, "").includes(name) || writesUnnamed(ast, inherited ? new Map([[name, inherited]]) : undefined, landingEvals)
+}
+
+/**
+ * True when the script may change IFS for more than one `read`: it names the
+ * variable more often than `IFS=… read` commands do, or may write a variable
+ * its text does not name.
+ */
+function changesIfs(ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): boolean {
+  const forRead = commands.filter((c) => c.name === "read" && c.path === undefined).flatMap((c) => c.assigns).filter((a) => a.name === "IFS").length
+  return text.split("IFS").length - 1 !== forRead || spellsOtherwise("IFS", /(?!)/g, ast) || scanWriters(ast, undefined, landingEvals).unbounded
 }
 
 /**

@@ -6,7 +6,7 @@
 import { describe, test, expect } from "bun:test"
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { literalVariables, writesUnnamed, ARITHMETIC_TESTS } from "./vars.ts"
+import { literalVariables, writesUnnamed, ARITHMETIC_TESTS, TRANSFORM, VARIABLE_SET_TEST } from "./vars.ts"
 import { extractCommandInfos, extractRedirects, extractPipeTargets } from "./parser.ts"
 
 const bundledShfmt = resolve(import.meta.dir, "..", "bin", "shfmt")
@@ -132,6 +132,31 @@ describe("literalVariables", () => {
   }
 })
 
+test("every form that makes bash evaluate arithmetic can write a variable the text does not name", () => {
+  // Each was run in bash 5.3 with X='IFS=5' and changed IFS.
+  const forms = [
+    "(( X ))", ": $((X))", "for ((X;0;)); do :; done", "[[ X -eq 5 ]]", ": ${a:X}", "declare -i n=X",
+    "a[X]=1", "a[X]+=1", "b=([X]=1)", "declare b[X]=1", ": ${a[X]}", ": ${#a[X]}", "P='a[X]'; : ${!P}",
+    "[[ -v a[X] ]]", "[[ -v $P ]]", "test -v 'a[X]'", "[ -v 'a[X]' ]", "unset 'a[X]'", "read 'a[X]'", "printf -v 'a[X]' 1",
+    "builtin let X", "command let X", ": {q[X]}>/dev/null", "declare 'a[X]=1'", "declare -a 'a=([X]=1)'", "declare -a a='([X]=1)'", "V='([X]=1)'; declare -a a=\"$V\"", "builtin declare -a 'a=([X]=1)'",
+    "a=(); declare a=\"$V\"", "a[0]=1; export a=\"$V\"", "read -a a; declare a=\"$V\"", "mapfile a; declare a=\"$V\"", "a=(); declare a='([X]=1)'",
+    "coproc a { :; }; declare a=\"$V\"", "coproc { :; }; declare COPROC=\"$V\"", "printf -v 'a[0]' 1; declare a=\"$V\"", "printf '-va[0]' 1; declare a=\"$V\"", "read 'a[0]'; declare a=\"$V\"",
+    "read -raa; declare a=\"$V\"", "declare 'a[0]=1'; declare a=\"$V\"", ": ${a[0]:=1}; declare a=\"$V\"", "declare DIRSTACK=\"$V\"", "export 'a[X]=1'", "printf '-va[X]' 1", "P='$((X))'; : ${P@P}",
+  ]
+  expect(forms.filter((form) => !writesUnnamed(parse(form)))).toEqual([])
+  const plain = ["a[0]=1", "b=([1]=x y)", ": ${a[@]} ${!a[@]}", "[[ -v HOME ]]", "test -n x", "read a", "[ -f x ]", "read -p 'Continue? [y/N] ' a", ": ${X@Q}", "export CFLAGS=-march=native", "export PATH=$PATH:/x", "a=(x y); export B=1", "a=(x y); export PATH=$PATH:/x", "export X=\"${X:-} --flag\"", "export X=\"${X%/}/bin\"", "read -r a; export B=$a"]
+  expect(plain.filter((form) => writesUnnamed(parse(form)))).toEqual([])
+})
+
+test("VARIABLE_SET_TEST is the pinned shfmt's code for -v", () => {
+  expect((parse("[[ -v x ]]") as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }).Stmts[0]!.Cmd.X.Op).toBe(VARIABLE_SET_TEST)
+})
+
+test("TRANSFORM is the pinned shfmt's code for the @ of ${X@P}", () => {
+  const arg = (parse(": ${X@P}") as { Stmts: Array<{ Cmd: { Args: Array<{ Parts: Array<{ Exp: { Op: number } }> }> } }> }).Stmts[0]!.Cmd.Args[1]!
+  expect(arg.Parts[0]!.Exp.Op).toBe(TRANSFORM)
+})
+
 test("ARITHMETIC_TESTS are the pinned shfmt's codes for -eq -ne -le -ge -lt -gt", () => {
   const codes = ["-eq", "-ne", "-le", "-ge", "-lt", "-gt"].map((op) => {
     const ast = parse(`[[ 1 ${op} 2 ]]`) as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }
@@ -164,7 +189,7 @@ describe("known variables in the words every rule reads", () => {
     const ast = parse("F=/tmp/out; SH=/bin/bash; echo x > $F; curl x | $SH")
     const vars = literalVariables(ast)
     expect(extractRedirects(ast, vars).map((r) => r.path)).toEqual(["/tmp/out"])
-    expect(extractPipeTargets(ast, vars)).toEqual(["bash"])
+    expect(extractPipeTargets(ast, vars).map((c) => c.name)).toEqual(["bash"])
   })
 
   test("a read before the assignment, a single-quoted $S, and ${S:-x} stay unresolved", () => {

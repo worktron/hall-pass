@@ -26,7 +26,7 @@ async function commandsIn(command: string): Promise<string[]> {
 
 /** Helper: parse a shell command and extract genuine pipe-target names */
 async function pipeTargetsIn(command: string): Promise<string[]> {
-  return extractPipeTargets(await astOf(command))
+  return extractPipeTargets(await astOf(command)).map((c) => c.name)
 }
 
 describe("extractCommands", () => {
@@ -199,6 +199,10 @@ describe("extractRedirects", () => {
 
   test("< classified as read", async () => {
     expect(await redirectsIn("cat < in")).toEqual([{ path: "in", op: "read" }])
+  })
+
+  test(">& onto a file is a write, as &> is", async () => {
+    expect(await redirectsIn("echo hi >& out")).toEqual([{ path: "out", op: "write" }])
   })
 
   test("2>&1 not flagged as write to a file path", async () => {

