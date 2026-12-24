@@ -350,6 +350,11 @@ export function extractAllAssigns(node: unknown, vars?: LiteralVars): AssignInfo
   const assigns = [n.Assigns, n.Type === "DeclClause" ? n.Args : []].flatMap((list) => (Array.isArray(list) ? (list as Array<Record<string, unknown>>) : []))
   const own = assigns.flatMap((a) => {
     const name = (a.Name as Record<string, unknown> | undefined)?.Value as string | undefined
+    if (!name && a.Value) {
+      // `export "X=1"`: a quoted declaration is one word, with no name of its own.
+      const quoted = /^([A-Za-z_]\w*)\+?=([^]*)$/.exec(extractWordValue(a.Value as Record<string, unknown>, vars) ?? "")
+      return quoted ? [{ name: quoted[1]!, value: quoted[2]! }] : []
+    }
     if (!name || a.Naked) return []   // `export X` sets nothing
     return [{ name, value: a.Value ? extractWordValue(a.Value as Record<string, unknown>, vars) ?? "" : "" }]
   })

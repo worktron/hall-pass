@@ -398,7 +398,7 @@ export async function decide(
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
   ctx.gitMoved = gitMoved
   ctx.allWorked = stopsAtFailure(ast)
-  ctx.maySetEnv = maySetEnv(command, commandInfos)
+  ctx.maySetEnv = maySetEnv(command, commandInfos, assigns)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
   const writesAny = writesUnnamed(ast, undefined, landingEvals)

@@ -26,8 +26,8 @@ export function injectsCode(name: string, value: string): boolean {
  * Whether a line may set ENV, the file an interactive shell runs first: it
  * names the variable at all, as typed or once its words are read.
  */
-export const maySetEnv = (line: string, commands: Array<{ args: string[] }>): boolean =>
-  [line.replace(/["'\\]/g, ""), ...commands.flatMap((c) => c.args)].some((text) => /\bENV\b/.test(text))
+export const maySetEnv = (line: string, commands: Array<{ args: string[] }>, assigns: Array<{ name: string }>): boolean =>
+  [line.replace(/["'\\]/g, ""), ...commands.flatMap((c) => c.args), ...assigns.map((a) => a.name)].some((text) => /\bENV\b/.test(text))
 
 /** Whether any word given to a shell could make it interactive. */
 export const isInteractive = (args: string[]): boolean => args.slice(1).some((a) => /^-[a-zA-Z]*i/.test(a))

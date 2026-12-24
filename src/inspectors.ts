@@ -8,7 +8,7 @@
 
 import type { CommandInfo } from "./parser.ts"
 import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, hidesCommand, readAst } from "./parser.ts"
-import { injectsCode } from "./injection.ts"
+import { injectsCode, maySetEnv } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
 import { checkGitCommand, gitRuns, ranBeside } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
@@ -86,6 +86,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   inner.allWorked = ctx.allWorked && stopsAtFailure(ast)
   const results: EvalResult[] = []
   const assigns = extractAllAssigns(ast)
+  inner.maySetEnv = ctx.maySetEnv || maySetEnv(script, commands, assigns)
   if (hidesCommand(ast, script, assigns)) results.push({ decision: "pass", reason: "unknown: a command hidden in a pattern or an index" })
   for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
     const decision = checkNamedFiles(redirect.path, redirect.op, ctx.config, inner.scope)
