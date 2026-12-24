@@ -8,6 +8,7 @@
 // never print a key: a failing test names the case, not the value.
 import { describe, expect, test } from 'bun:test'
 import { REDACTED, redactSecrets, redactedStart } from './redact'
+import { detectSecret } from './secrets'
 
 const run = (alphabet: string, n: number): string => Array.from({ length: n }, (_, i) => alphabet[(i * 7 + 3) % alphabet.length]).join('')
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -186,4 +187,55 @@ test('a command sent as a list of words is read as text, not an error', () => {
 test('a log line cut short keeps no start of a key', () => {
   const lead = 'curl https://api.example.com/v1/items --api-key '
   expect(redactedStart(`${lead}${run(ALNUM, 32)}`, lead.length + 10)).toBe(`${lead}[redacted]`)
+})
+
+describe('redactSecrets: what the first review found', () => {
+  const v = run(ALNUM, 32)
+
+  test('a value in escaped quotes is blanked, a variable in them stays', () => {
+    expect(redactSecrets(`ssh host "export TWILIO_AUTH_TOKEN=\\"${v}\\"; run"`)).toBe('ssh host "export TWILIO_AUTH_TOKEN=\\"[redacted]\\"; run"')
+    expect(redactSecrets('ssh host "TOKEN=\\"\\$TOKEN\\" run"')).toBe('ssh host "TOKEN=\\"\\$TOKEN\\" run"')
+  })
+
+  test('a quoted value is blanked to its closing quote, spaces and punctuation included', () => {
+    expect(redactSecrets("DB_PASSWORD='ab&Kd93 jf;Lq2x' bun x")).toBe("DB_PASSWORD='[redacted]' bun x")
+    expect(redactSecrets('DB_PASSWORD="&b(Kd93)" bun x')).toBe('DB_PASSWORD="[redacted]" bun x')
+    expect(redactSecrets("mysql --password 'p4ss!wordlongenough99' db")).toBe("mysql --password '[redacted]' db")
+    expect(redactSecrets('{"password": "p4ss!word#long(enough)"}')).toBe('{"password": "[redacted]"}')
+  })
+
+  test('the command between two strings is not taken for a value', () => {
+    for (const s of ['grep "key="; rm -rf build; echo "done"', 'curl --key "$KEY_FILE" x', '{"token_url": "https://example.com/oauth/token"}']) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('a key after a shell default is blanked', () => {
+    expect(redactSecrets(`echo \${KEY:-${TOKENS['Anthropic API key']}}`).includes('api03')).toBe(false)
+  })
+
+  test('every shape that stops a command as a secret is blanked', () => {
+    const shapes = [
+      ...Object.values(TOKENS),
+      ['sk', 'or', 'v1', run('0123456789abcdef', 64)].join('-'),
+      'AKIA' + run('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 16),
+      'Bearer ' + run(ALNUM, 24),
+      '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----\n' + run(B64, 70),
+    ]
+    for (const [i, s] of shapes.entries()) {
+      const out = redactSecrets(`echo ${s} > key.txt`)
+      expect([i, detectSecret(out)]).toEqual([i, null])
+    }
+    // The case the rules missed: flagged as a secret, kept in the log.
+    expect(redactSecrets(`echo ${shapes.at(-4)} > key.txt`)).toBe('echo [redacted] > key.txt')
+  })
+
+  test('a private key header with no end does not hide the command after it', () => {
+    expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
+  })
+
+  // The hook runs these rules before it answers, and with no bound on a name's
+  // length this text took a time cubic in it: minutes, past the hook's own limit.
+  test('a long run of names does not stall the hook', () => {
+    const s = 'key-'.repeat(10_000)
+    expect(redactSecrets(s)).toBe(s)
+  })
 })

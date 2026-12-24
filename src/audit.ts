@@ -232,8 +232,10 @@ export function createAudit(config: HallPassConfig, ctx: AuditContext = {}, diag
       }
       const full: AuditEntry = { ts: new Date().toISOString(), ...ctx, ...entry }
       for (const field of FREE_TEXT) {
-        const text = full[field]
-        if (typeof text === "string") full[field] = redactSecrets(text)
+        // A hook's input is whatever the agent sent: Codex can send a command
+        // as a list of words, which is kept as text rather than unblanked.
+        const text: unknown = full[field]
+        if (text !== undefined && text !== null) full[field] = redactSecrets(String(text))
       }
       appendFileSync(config.audit.path, JSON.stringify(full) + "\n")
     } catch {}

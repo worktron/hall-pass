@@ -431,6 +431,12 @@ describe("a key typed into a command", () => {
     expect(entry.input).toBe("echo TWILIO_AUTH_TOKEN=[redacted]")
   })
 
+  test("is kept as [redacted] when Codex sends the command as a list of words", async () => {
+    const config = makeConfig(true, auditPath)
+    createAudit(config).log({ tool: "Bash", input: ["bash", "-lc", `echo ${key}`] as unknown as string, decision: "prompt", reason: `redirect ${key}`, layer: "secrets" })
+    expect(JSON.parse(await Bun.file(auditPath).text())).toMatchObject({ input: "bash,-lc,echo [redacted]", reason: "redirect [redacted]" })
+  })
+
   test("is kept as [redacted] in a patch that cannot be read", async () => {
     const { entry } = await judge("apply_patch", `not a patch ${key}`)
     expect(entry.input).toBe("not a patch [redacted]")

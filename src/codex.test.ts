@@ -251,6 +251,11 @@ function auditEntries(): Array<Record<string, unknown>> {
 }
 
 describe("codex-hook.ts smoke", () => {
+  test("PreToolUse: a key in the command is logged as [redacted]", async () => {
+    await spawnCodexHook("PreToolUse", "Bash", { command: "echo TWILIO_AUTH_TOKEN=0123456789abcdef0123456789abcdef" }, { tool_use_id: "call_key" })
+    expect(auditEntries().find((e) => e.tool_use_id === "call_key")?.input).toBe("echo TWILIO_AUTH_TOKEN=[redacted]")
+  })
+
   test("PreToolUse: a safe command exits 0 with no output and logs an allow tagged host=codex", async () => {
     const r = await spawnCodexHook("PreToolUse", "Bash", { command: "ls" })
     expect(r.exitCode).toBe(0)
