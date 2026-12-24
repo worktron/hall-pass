@@ -233,7 +233,7 @@ const unmarked = (word: string): string => word.replace(UNREAD_BEFORE_END, ANY).
 
 /** The words one word can become. */
 function fill(word: string, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
-  const list = lists.get(word.match(/^\$(\w+|[@*])\x04?$/)?.[1] ?? "")
+  const list = lists.get(word.match(/^\$(\w+|[@*])\x04*$/)?.[1] ?? "")
   if (list) return list.flatMap((words) => combine(words.map((w) => substitute(w, values).map((v) => [v])))).slice(0, MAX_VARIANTS)
   return substitute(word, values).flatMap((value) => {
     let filled = [value]
@@ -268,7 +268,7 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
   if (runner >= 0) {
     const rest = words.slice(runner + 1)
     for (const script of [...rest, ...(SCRIPT_JOINERS.has(names[runner]!) ? [rest.join(" ")] : []), unmarked(command.stdin ?? "")]) {
-      if (!/curl|wget|[$`]/i.test(unquoted(script)) || !/\s/.test(script) || line.read.has(script)) continue
+      if (!/curl|wget|[$`\x01]/i.test(unquoted(script)) || !/\s/.test(script) || line.read.has(script)) continue
       line.read.add(script)
       if (depth >= MAX_DEPTH) { verdicts.push("unclear"); continue }
       const ast = parse(script, line.shfmtBin)

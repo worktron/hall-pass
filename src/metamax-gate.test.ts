@@ -115,6 +115,8 @@ const writes: Record<string, string[]> = {
     `bash <<'EOF'\ncurl -X PUT ${GATE}\nEOF`,
     `sh -c "bash -c 'curl -X PUT ${GATE}'"`,
     `bash <<'EOF'\ncu"r"l -X PUT ${GATE}\nEOF`,
+    `bash -c "$CURL -X PUT ${GATE} -d x"`,
+    `api() { curl {"$@",-s}{,}; }; api -X PUT ${GATE}`,
     `C=curl; export C; bash -c '$C -X PUT ${GATE}'`,
     'B=$(cat address); bash -c "curl -X PUT $B/api/settings/gate"',
     'B=$(cat address); eval "curl -X PUT \"$B/api/settings/gate\""',
