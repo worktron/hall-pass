@@ -8,8 +8,10 @@
  * "timed out after 5000ms" failures. The fail count tracked wall-clock time,
  * not code. 20s gives ample headroom so transient slow spawns don't flake.
  *
- * Note: bun does NOT honor `[test] timeout` in bunfig.toml (verified on 1.3.14),
- * so the timeout must be set here via setDefaultTimeout().
+ * Note: bun does NOT honor `[test] timeout` in bunfig.toml, and on 1.5.0 a call
+ * here reaches only the first test file, so package.json's test script passes
+ * --timeout too. A test past its limit has its processes killed, which can
+ * change the answer it checks.
  */
 import { setDefaultTimeout } from "bun:test"
 import { ensurePinnedShfmt } from "./shfmt-install.ts"
