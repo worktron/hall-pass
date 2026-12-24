@@ -22,7 +22,7 @@ import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
 import { PIPE_SHELLS } from "./safelist.ts"
 import { ignoresPipedInput } from "./inspectors.ts"
-import { literalVariables } from "./vars.ts"
+import { literalVariables, writesUnnamed } from "./vars.ts"
 import { metamaxHomeOf, rootScope, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
@@ -400,6 +400,7 @@ export async function decide(
   ctx.allWorked = stopsAtFailure(ast)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
+  const writesAny = writesUnnamed(ast, undefined, landingEvals)
   let hasPass = runsUnseen
   let handedOver: { reason: string; message: string } | null = null   // first judgment-call prompt deferred to the classifier
   let granted: string | null = null      // first allow a config setting gave (EvalResult.grant)
@@ -407,6 +408,8 @@ export async function decide(
     ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
     const ways = waysToRead(cmdInfo, values, scope)
+    // An `eval` may have given the variable another value than the line's own.
+    if (writesAny) ways.push(unwrapCommand(cmdInfo, scope).args)
     ctx.earlier = strictCtx.earlier = [...ctx.earlier, ways, ...ranBeside(ctx.ranInside, [...ways, cmdInfo.args, unwrapCommand(cmdInfo, scope).args])]
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })

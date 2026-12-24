@@ -923,7 +923,7 @@ describe("where a command runs decides what it touches", () => {
       "git rebase --exec='git checkout main; false' HEAD~1; git push",
     ]
     expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
-    const nobodyKnows = ["cd $X && git push", "git switch $X && git push"]
+    const nobodyKnows = ["B='x --discard-changes'; git switch $B && git push", "B=x; eval 'B=main' && git switch $B && git push", "cd $X && git push", "git switch $X && git push"]
     expect(await judge(nobodyKnows)).toEqual(nobodyKnows.map(() => "reviewed"))
     const elsewhere = ["for b in x y; do git switch $b && git push; done", "git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
     expect(await judge(elsewhere)).toEqual(elsewhere.map(() => "allowed"))

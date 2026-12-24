@@ -526,7 +526,7 @@ function branchesStoodOn({ earlier = [], allWorked }: GitRepo, push: string[], d
   const read = (name: string): string | null => {
     if (name === AT_START) return dir ? gitQuery(dir, ["symbolic-ref", "--short", "HEAD"]) : null
     if (name === BEFORE_START) return dir ? gitQuery(dir, ["rev-parse", "--abbrev-ref", BEFORE_START]) : null
-    return name.includes("$") ? null : name
+    return /[$\s]/.test(name) ? null : name   // a value with a space in it splits into more words
   }
   return stands.filter((s) => s.now !== NONE).map((s) => ({ branch: read(s.now), unsure: s.unsure }))
 }
