@@ -45,20 +45,60 @@ const PREFIXES = [
   '(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{4}', // AWS access key ids
 ]
 
-/** A name that says it holds a secret, kept as it is: `ANTHROPIC_API_KEY`,
- *  `--token`, `x-api-key`. Bounded either side of the word: with no bound, a
- *  long run of `key-key-key-…` took a time cubic in its length, and the hook
- *  runs these before it answers. */
-const NAME = '[A-Za-z0-9_.-]{0,64}(?:key|token|secret|password|passwd)[A-Za-z0-9_.-]{0,64}'
-const NAMED = `(?<![A-Za-z0-9_])(${NAME})`
+/** A run of name characters that holds a secret's word, kept as it is:
+ *  `ANTHROPIC_API_KEY`, `--token`, `x-api-key`. It starts only where a run
+ *  starts, so a long `key-key-key-…` is read once and not once per word: the
+ *  hook runs these rules before it answers. */
+const NAMED = '(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:key|token|secret|password|passwd))([A-Za-z0-9_.-]+)'
 /** Where a secret lives, not the secret: a `$VARIABLE` or an `op://` reference. */
 const REFERENCE = '(?!\\\\?\\$|op://)'
-/** A quoted value that is not a reference, a path or an address: 16 or more
- *  characters of any kind but a space, so punctuation in a password counts. */
-const QUOTED = `(\\\\?['"])${REFERENCE}(?![~./]|[a-z]+://)[^\\s'"\\\\]{16,}`
 
-/** In order: each runs on what the ones before it left. */
-const RULES: Array<[RegExp, string]> = [
+/** A secret's name and its value in quotes, plain or escaped (`\"…\"`), read to
+ *  the closing one: a space or `&` inside is part of the value. The name is
+ *  followed by `=`, a colon, JSON's quote and colon, or a space after a flag. */
+const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\[^\\n]|[^\\n\\\\]))+)\\3\\4`, 'gi')
+
+/** `text` with the quoted values of secret names blanked. */
+function redactQuoted(text: string): string {
+  let at = 0
+  let open = ''
+  /** The shell quote that stands open at `end`, read on from the last call. */
+  const openAt = (end: number): string => {
+    for (; at < end; at++) {
+      const c = text[at]!
+      if (c === '\\' && open !== "'") at++
+      else if (open ? c === open : c === "'" || c === '"') open = open ? '' : c
+    }
+    return open
+  }
+  let out = ''
+  let done = 0
+  const quoted = new RegExp(QUOTED)
+  for (let m = quoted.exec(text); m; m = quoted.exec(text)) {
+    const [, name, sep, escape, quote, value] = m as unknown as string[]
+    const from = m.index + name!.length + sep!.length + escape!.length + 1
+    // Read on from inside the value, so a secret nested in one that stays is seen.
+    quoted.lastIndex = from
+    if (!/[:=]/.test(sep!) && !name!.startsWith('-')) continue
+    // Anywhere but straight after `=`, only a value long enough for a key:
+    // `{"key": "name"}` stays, and so does a path or an address.
+    if (sep !== '=' && (value!.length < 16 || /^(?:[~./]|[a-z]+:\/\/)/.test(value!))) continue
+    // The text between two strings is not a value: `"key="; rm x; echo "done"`.
+    const around = escape || openAt(from - 1)
+    if (/\s/.test(value!) && (around === quote || (around && /^(?:\[redacted\])?[\s;|&)<>,+]/.test(value!)))) continue
+    // A command run inside the value is no secret, and the log must show it.
+    const run = quote === "'" && !around ? -1 : value!.search(/\$\(|`/)
+    if (run === 0) continue
+    out += text.slice(done, from) + REDACTED
+    done = from + (run < 0 ? value!.length : run)
+    quoted.lastIndex = done
+  }
+  return out + text.slice(done)
+}
+
+/** Keys known by their own shape. In order: each runs on what the ones before
+ *  it left, here and in NAMED_RULES. */
+const SHAPES: Array<[RegExp, string]> = [
   // With no END line the key was cut short: it runs to the closing quote, so a
   // command that only prints the header does not hide what follows it.
   [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"]*)/g, REDACTED],
@@ -71,15 +111,12 @@ const RULES: Array<[RegExp, string]> = [
   [/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${REDACTED}`],
   // A password in a web address: the user name stays.
   [/(:\/\/[^/\s:@'"]+:)[^/\s@'"]+@/g, `$1${REDACTED}@`],
-  // A value given to a name that says what it is, in quotes: to the closing
-  // one, since a space or `&` inside is part of it. A value that opens with a
-  // space or shell punctuation and holds a space is the text between two
-  // strings (`"key="; rm x; echo "`), and stays.
-  [new RegExp(`${NAMED}=(['"])${REFERENCE}(?:(?:\\\\.|(?!\\2)[^\\s\\\\])+|(?![\\s;|&)<>])(?:\\\\.|(?!\\2)[^\\n\\\\])+)\\2`, 'gi'), `$1=$2${REDACTED}$2`],
-  // The same with its quotes escaped, inside another string.
-  [new RegExp(`${NAMED}=(\\\\['"])${REFERENCE}(?![\\s;|&)<>])(?:(?!\\2)[^\\n])+\\2`, 'gi'), `$1=$2${REDACTED}$2`],
-  // Bare, or in quotes that never close.
-  [new RegExp(`${NAMED}=(\\\\?['"]?)${REFERENCE}[^\\s'"\`;,)|&<>\\\\]+`, 'gi'), `$1=$2${REDACTED}`],
+]
+
+/** A value that is a secret by the name before it, bare or in quotes that
+ *  never close. */
+const NAMED_RULES: Array<[RegExp, string]> = [
+  [new RegExp(`${NAMED}=(\\\\?['"]?)${REFERENCE}(?:(?!\\$\\()[^\\s'"\`;,)|&<>\\\\])+`, 'gi'), `$1=$2${REDACTED}`],
   // After a colon (a header, YAML) only a value shaped like a token: the same
   // colon is prose in hall-pass's own reasons ("secret: GitHub token") and in
   // a script's output labels ("keyLength: 64"), and blanking those would
@@ -95,16 +132,22 @@ const RULES: Array<[RegExp, string]> = [
   // After a flag and a space (`--api-key <value>`), the same token shape, and
   // it must start with a letter or digit: `--key-file ~/x.json`, `$VAR` and a
   // short word like `--user worktron` stay.
-  [new RegExp(`(?<![A-Za-z0-9_-])(-{1,2}${NAME})(\\s+)(['"]?)(?!op://)[A-Za-z0-9][A-Za-z0-9._~+/=-]{15,}`, 'gi'), `$1$2$3${REDACTED}`],
-  // A quoted value after a colon, a spaced `=` or a flag, punctuation and all.
-  [new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*)${QUOTED}`, 'gi'), `$1$2$3${REDACTED}`],
-  [new RegExp(`(?<![A-Za-z0-9_-])(-{1,2}${NAME})(\\s+)${QUOTED}`, 'gi'), `$1$2$3${REDACTED}`],
+  [new RegExp(`(?=-)${NAMED}(\\s+)(['"]?)(?!op://)[A-Za-z0-9][A-Za-z0-9._~+/=-]{15,}`, 'gi'), `$1$2$3${REDACTED}`],
 ]
 
-/** `text` with every key-shaped run replaced by `[redacted]`. */
+/** `text` with every key-shaped run replaced by `[redacted]`. A blanked value
+ *  can move where a quote opens, so the rules read again until nothing changes:
+ *  metamax blanks both sides of its join, and blanking twice must be blanking
+ *  once. Text with no key is read once, and a crafted text a few times at most. */
 export function redactSecrets(text: string): string {
   let out = text
-  for (const [re, by] of RULES) out = out.replace(re, by)
+  for (let pass = 0; pass < 4; pass++) {
+    const before = out
+    for (const [re, by] of SHAPES) out = out.replace(re, by)
+    out = redactQuoted(out)
+    for (const [re, by] of NAMED_RULES) out = out.replace(re, by)
+    if (out === before) break
+  }
   return out
 }
 

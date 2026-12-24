@@ -205,7 +205,40 @@ describe('redactSecrets: what the first review found', () => {
   })
 
   test('the command between two strings is not taken for a value', () => {
-    for (const s of ['grep "key="; rm -rf build; echo "done"', 'curl --key "$KEY_FILE" x', '{"token_url": "https://example.com/oauth/token"}']) expect(redactSecrets(s)).toBe(s)
+    for (const s of ['grep "key="; rm -rf build; echo "done"', 'echo "key="$x; rm -rf build; echo "done"', 'python3 -c \'print("key=" + a, "b")\'', 'curl --key "$KEY_FILE" x', '{"token_url": "https://example.com/oauth/token"}']) expect(redactSecrets(s)).toBe(s)
+  })
+
+  test('a passphrase after a flag or a colon is blanked whole', () => {
+    expect(redactSecrets("mysql --password 'correct horse battery staple' db")).toBe("mysql --password '[redacted]' db")
+    expect(redactSecrets('mysql --password "p4ss wordlongenough99" db')).toBe('mysql --password "[redacted]" db')
+    expect(redactSecrets("mysql --password 'abcdefghijklmnop!xyz' db")).toBe("mysql --password '[redacted]' db")
+    expect(redactSecrets('{"password": "correct horse battery staple"}')).toBe('{"password": "[redacted]"}')
+  })
+
+  test('a value that opens with shell punctuation and holds a space is blanked', () => {
+    expect(redactSecrets("echo \"don't\"; DB_PASSWORD='&ab cd' bun x")).toBe("echo \"don't\"; DB_PASSWORD='[redacted]' bun x")
+  })
+
+  test('a secret nested in a string that is not one is blanked', () => {
+    expect(redactSecrets("bash -c key \"DB_PASSWORD='ab cd' bun x\"")).toBe("bash -c key \"DB_PASSWORD='[redacted]' bun x\"")
+  })
+
+  test('a command run inside a quoted value stays in the log, its own secrets blanked', () => {
+    expect(redactSecrets('AUTH_TOKEN="Basic $(some-tool --upload ~/work)" bun x')).toBe('AUTH_TOKEN="[redacted]$(some-tool --upload ~/work)" bun x')
+    expect(redactSecrets("AUTH_TOKEN=\"Basic $(PASSWORD='ab cd' some-tool)\" bun x")).toBe("AUTH_TOKEN=\"[redacted]$(PASSWORD='[redacted]' some-tool)\" bun x")
+    expect(redactSecrets('API_KEY="`op read op://a/b/c`" bun x')).toBe('API_KEY="`op read op://a/b/c`" bun x')
+    expect(redactSecrets("PASSWORD='ab`cd $(ef' bun x")).toBe("PASSWORD='[redacted]' bun x")
+  })
+
+  test('blanking twice changes nothing where a blanked value stands between strings', () => {
+    const once = redactSecrets('node -e \'console.log("closeKey="+a.key, "current="+b); f("x")\'')
+    expect(once).toBe('node -e \'console.log("closeKey="[redacted], "current="+b); f("x")\'')
+    expect(redactSecrets(once)).toBe(once)
+  })
+
+  test('a very long name still blanks its value', () => {
+    const name = `${'CUSTOM_'.repeat(12)}PASSWORD_${'X'.repeat(80)}`
+    expect(redactSecrets(`${name}=${v}`)).toBe(`${name}=[redacted]`)
   })
 
   test('a key after a shell default is blanked', () => {
