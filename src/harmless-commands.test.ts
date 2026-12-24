@@ -6,7 +6,7 @@
  * In a line, SIM is a simulator of this home folder, PHONE an id of the same
  * shape that is none, HOME and PROJECT the two folders' full paths.
  */
-import { describe, test, expect, beforeAll, afterAll } from "bun:test"
+import { describe, test, expect, afterAll } from "bun:test"
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join, resolve } from "path"
 import { judgeLines, type Judgment } from "./judge-lines.ts"
@@ -371,21 +371,21 @@ const judged = new Map<string, Judgment>()
 /** What the hook, started in the project with its own home and temp folder, does with each line. */
 const judge = (lines: string[], firstOnPath = join(home, ".local/bin")) => judgeLines({ home, temp, cwd: project, firstOnPath }, lines.map(inPlace))
 
-beforeAll(async () => {
-  for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere"), join(home, ".local/bin"), join(project, "bin")]) mkdirSync(folder, { recursive: true })
-  for (const name of ["id_ed25519", "id_ed25519.pub", "known_hosts", "config"]) writeFileSync(join(home, ".ssh", name), "")
-  symlinkSync("id_ed25519", join(home, ".ssh", "linked.pub"))
-  for (const folder of [join(home, ".local/bin"), join(project, "bin")]) writeFileSync(join(folder, "dev"), "#!/bin/sh\n", { mode: 0o755 })
-  writeFileSync(join(project, "s.sh"), "cat\n")
-  writeFileSync(join(project, ".env"), "A=1\n")
-  symlinkSync(".env", join(project, "linked"))
-  symlinkSync("/dev", join(project, "devlink"))
-  symlinkSync(join(home, ".ssh"), join(project, "sshlink"))
+// As the file loads, not in a hook: a hook has five seconds, and judging every
+// line takes as long as the machine is busy.
+for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere"), join(home, ".local/bin"), join(project, "bin")]) mkdirSync(folder, { recursive: true })
+for (const name of ["id_ed25519", "id_ed25519.pub", "known_hosts", "config"]) writeFileSync(join(home, ".ssh", name), "")
+symlinkSync("id_ed25519", join(home, ".ssh", "linked.pub"))
+for (const folder of [join(home, ".local/bin"), join(project, "bin")]) writeFileSync(join(folder, "dev"), "#!/bin/sh\n", { mode: 0o755 })
+writeFileSync(join(project, "s.sh"), "cat\n")
+writeFileSync(join(project, ".env"), "A=1\n")
+symlinkSync(".env", join(project, "linked"))
+symlinkSync("/dev", join(project, "devlink"))
+symlinkSync(join(home, ".ssh"), join(project, "sshlink"))
 
-  const lines = TICKETS.flatMap((t) => [...t.allowed, ...t.reviewed, ...t.stopped])
-  const answers = await judge(lines)
-  lines.forEach((line, i) => judged.set(line, answers[i]!))
-})
+const lines = TICKETS.flatMap((t) => [...t.allowed, ...t.reviewed, ...t.stopped])
+const answers = await judge(lines)
+lines.forEach((line, i) => judged.set(line, answers[i]!))
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true })

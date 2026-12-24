@@ -5,7 +5,7 @@
  * and do not. Lines are judged in auto mode, never run, by a process with a
  * home, project and temp folder of its own (judge-lines.ts).
  */
-import { describe, test, expect, beforeAll, afterAll } from "bun:test"
+import { describe, test, expect, afterAll } from "bun:test"
 import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join, resolve } from "path"
 import { DEFAULT_CONFIG, withRunningCopy } from "./config.ts"
@@ -613,6 +613,7 @@ const RULES: Rule[] = [
       "psql --comm='drop table t' <<< 'select 1'",
       "mysql -Ne 'drop table t' db <<< 'select 1'",
       "mysql -e'drop table t' db <<< 'select 1'",
+      "mysql -Ue 'drop table t' db <<< 'select 1'",
       "sqlite3 -cmd '.headers on' a.db 'drop table t' <<< 'select 1'",
     ],
   },
@@ -860,19 +861,19 @@ function repository(folder: string, remote: string, branch = "dev"): void {
   git("add", "secrets.ts")
 }
 
-beforeAll(async () => {
-  for (const folder of [".ssh", ".aws"]) mkdirSync(join(home, folder), { recursive: true })
-  for (const name of [".ssh/id_x", ".ssh/config", ".aws/credentials"]) writeFileSync(join(home, name), "")
-  repository(project, NETWORK)
-  repository(copy, NETWORK, "main")
-  repository(local, join(temp, "origin.git"), "main")
-  writeFileSync(join(copy, "Makefile"), "")
-  for (const name of ["a", "a.json", "README.md", ".env", "credentials.json", "secrets.json", "key.pem", "id_rsa"]) writeFileSync(join(project, name), "")
+// As the file loads, not in a hook: a hook has five seconds, and judging every
+// line takes as long as the machine is busy.
+for (const folder of [".ssh", ".aws"]) mkdirSync(join(home, folder), { recursive: true })
+for (const name of [".ssh/id_x", ".ssh/config", ".aws/credentials"]) writeFileSync(join(home, name), "")
+repository(project, NETWORK)
+repository(copy, NETWORK, "main")
+repository(local, join(temp, "origin.git"), "main")
+writeFileSync(join(copy, "Makefile"), "")
+for (const name of ["a", "a.json", "README.md", ".env", "credentials.json", "secrets.json", "key.pem", "id_rsa"]) writeFileSync(join(project, name), "")
 
-  const lines = [...new Set(RULES.flatMap((r) => [...(r.like ? [r.like] : []), ...(r.stopped ?? []), ...(r.reviewed ?? []), ...(r.allowed ?? [])]))]
-  const answers = await judge(lines)
-  lines.forEach((line, i) => judged.set(line, answers[i]!))
-})
+const lines = [...new Set(RULES.flatMap((r) => [...(r.like ? [r.like] : []), ...(r.stopped ?? []), ...(r.reviewed ?? []), ...(r.allowed ?? [])]))]
+const answers = await judge(lines)
+lines.forEach((line, i) => judged.set(line, answers[i]!))
 
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -898,7 +899,7 @@ describe("where a command runs decides what it touches", () => {
   test("a push that names no branch goes where the line left the repository", async () => {
     const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push"]
     expect(await judge(onMain, copy)).toEqual(onMain.map(() => "stopped"))
-    const surelyOnX = ["git switch -c x && git push -u origin HEAD", 'git switch -c x && git commit -m "$(cat m)" && git push 2>&1 | tail -3']
+    const surelyOnX = ["B=x; git switch -c $B && git push -u origin HEAD", "git switch -c x && git push -u origin HEAD", 'git switch -c x && git commit -m "$(cat m)" && git push 2>&1 | tail -3']
     expect(await judge(surelyOnX, copy)).toEqual(surelyOnX.map(() => "allowed"))
     // The switch may have failed, which leaves the line on main.
     const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push", "OUT=$(git switch -c x 2>&1); git push", "(git switch -c x; git push)", "if true; then git switch -c x; git push; fi", "git switch x | git push", 'OUT=$(g""it switch -c x 2>&1); git push']
@@ -924,7 +925,7 @@ describe("where a command runs decides what it touches", () => {
     expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
     const nobodyKnows = ["cd $X && git push", "git switch $X && git push"]
     expect(await judge(nobodyKnows)).toEqual(nobodyKnows.map(() => "reviewed"))
-    const elsewhere = ["git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
+    const elsewhere = ["for b in x y; do git switch $b && git push; done", "git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
     expect(await judge(elsewhere)).toEqual(elsewhere.map(() => "allowed"))
   })
 

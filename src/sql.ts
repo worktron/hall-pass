@@ -223,8 +223,9 @@ export function extractSqlFromPsql(command: string): string | null {
 /** Options that run a file or a program, or write a file, beside the SQL on the line; long ones however short they are cut. */
 const FILE_OPTION: Record<string, RegExp> = {
   psql: /^(?:-[aAbeEHlnqStwWxXz01]*[foL]|--(?:fil|o|lo))/,
-  // `-Ne` and `-e<query>` hold SQL this file does not read out.
-  mysql: /^(?:--(?:te|ini|pag)|-(?!e$)[ABCEGHNVWXbcfinqrstvw]*e)/,
+  // `-Ne` and `-e<query>` hold SQL this file does not read out. The letters
+  // left out take a value, which an `e` after them belongs to (`-ume`).
+  mysql: /^(?:--(?:te|ini|pag)|-(?!e$)[^-DhPpSu#e]*e)/,
 }
 
 /**
