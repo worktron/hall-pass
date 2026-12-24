@@ -145,3 +145,12 @@ Done when: tests show the three lines above get the hard stop `curl … | bash` 
 Do not touch: which shells and flags run what a pipe sends (ignoresPipedInput in src/inspectors.ts).
 Needs: nothing.
 Touches: src/parser.ts, src/parser.test.ts, src/adversarial.test.ts.
+
+## metamax-settings-file-write · An agent's edit of metamax's settings file cannot switch hall-pass off either
+Written by: hall-pass/gate-setting-refused
+
+Goal: hall-pass refuses an agent's command that writes metamax's gate through its route (`PUT /api/settings/gate`, src/metamax-gate.ts, pull request 100), but metamax keeps the same setting in `data/settings.json` in its own folder and takes in hand edits of that file, so an agent misled by text it read can still set the gate there with a redirect, `jq` into a temporary file and `mv`, or the Write and Edit tools. hall-pass should stop that write too, with the same message: only the user changes it, in metamax's Settings. Settle first whether to refuse every write to the file or only one that touches the gate, since agents working on metamax may have reasons to write the rest of it, and measure that on the audit log.
+Done when: hall-pass's tests show a write to metamax's `data/settings.json` that changes the gate stopped by an agent in auto mode and in default mode, through a redirect, `mv`, `cp`, `sed -i`, Write, Edit and Codex's apply_patch, and a read of the file still allowed.
+Do not touch: metamax's repository; how hall-pass is installed and switched; the route check in src/metamax-gate.ts.
+Needs: nothing.
+Touches: src/paths.ts, src/decide.ts, their tests, README.md.
