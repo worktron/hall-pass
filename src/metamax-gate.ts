@@ -55,13 +55,14 @@ const PRINTERS = new Set(["echo", "printf"])
 
 /** Stands in an address for text nobody can read. */
 const ANY = "\x01"
-const UNREADABLE = /\x01|\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*#?!$-]|\{\{[^}]*\}\}|\{\}/g
+const UNREADABLE = /\x01|\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*#?!$-]|\{\{[^{}]*\}\}|\{\}/g
 /** How many scripts inside scripts are read; one deeper is a part nobody read. */
 const MAX_DEPTH = 8
 /** Stands in the tree for a word that is there and empty ("-x ''"), which the parser would drop. */
 const EMPTY = "\x02"
-/** Stands in the tree for a { inside quotes, which the shell leaves alone. */
-const QUOTED_BRACE = "\x03"
+/** Stands in the tree between a variable and the text it runs into: "${B}gate" would render as a variable named Bgate. */
+const END = "\x04"
+const UNREAD_BEFORE_END = new RegExp(`(?:${UNREADABLE.source})${END}`, "g")
 
 interface Line {
   shfmtBin: string
@@ -88,7 +89,7 @@ function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
 }
 
 function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): GateVerdict {
-  const ast = markWords(tree)
+  const ast = shellWords(tree)
   const commands = extractCommandInfos(ast)
   const values: PossibleValues = new Map(outer)
   for (const [name, list] of possibleValues(ast)) values.set(name, [...new Set([...(outer.get(name) ?? []), ...list])])
@@ -97,25 +98,44 @@ function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): 
   return worst(commands.flatMap((command) => variants(command, values, lists).map((words) => judge(words, command, values, line, depth))))
 }
 
+type Node = Record<string, unknown>
+
 /**
- * A copy of the tree that keeps two things the parser's plain words lose: an
- * empty word is EMPTY (dropped, it would move every word after it, and in
- * `curl -x '' <address>` the address would read as -x's value), and a quoted
- * { is QUOTED_BRACE. variants() puts both back.
+ * A copy of the tree with its words as the shell makes them, which the plain
+ * text the parser renders cannot say: a brace group outside quotes is as many
+ * words as it has choices ({-XPUT,address}), an empty word stays as EMPTY
+ * (dropped, it would move every word after it: in `curl -x '' <address>` the
+ * address would read as -x's value), and END keeps a variable apart from the
+ * text after it. variants() takes both marks out again.
  */
-function markWords(tree: unknown): unknown {
+function shellWords(tree: unknown): unknown {
   const ast = structuredClone(tree)
   walk(ast, (n) => {
-    if (n.Type !== "CallExpr" || !Array.isArray(n.Args)) return
-    for (const word of n.Args as Array<Record<string, unknown>>) {
-      if (extractWordValue(word) === null) word.Parts = [{ Type: "SglQuoted", Value: EMPTY }]
-      for (const part of word.Parts as Array<Record<string, unknown>>) {
-        const quoted = part.Type === "DblQuoted" ? (part.Parts as Array<Record<string, unknown>> | undefined) ?? [] : part.Type === "SglQuoted" ? [part] : []
-        for (const text of quoted) if (typeof text.Value === "string") text.Value = text.Value.replaceAll("{", QUOTED_BRACE)
-      }
+    if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
+      n.Args = (n.Args as Node[]).flatMap(braceWords).map((word) => (extractWordValue(word) === null ? { Parts: [{ Type: "SglQuoted", Value: EMPTY }] } : word))
     }
+    if (n.Type === "WordIter" && Array.isArray(n.Items)) n.Items = (n.Items as Node[]).flatMap(braceWords)
+    const elements = (n.Array as { Elems?: Array<{ Value?: Node }> } | undefined)
+    if (elements?.Elems) elements.Elems = elements.Elems.flatMap((e) => (e.Value ? braceWords(e.Value).map((Value) => ({ ...e, Value })) : [e]))
+  })
+  walk(ast, (n) => {
+    if (!Array.isArray(n.Parts)) return
+    n.Parts = (n.Parts as Node[]).flatMap((part, i, parts) =>
+      // "${B}"gate too: the quotes are gone once the word is text.
+      (part.Type === "ParamExp" || part.Type === "DblQuoted") && /^\w/.test(extractWordValue({ Parts: parts.slice(i + 1, i + 2) }) ?? "") ? [part, { Type: "Lit", Value: END }] : [part])
   })
   return ast
+}
+
+/** The words the shell makes of one word's brace groups. Quoted text, escapes and expansions go through whole, so only bare braces and commas count. */
+function braceWords(word: Node): Node[] {
+  const whole: Node[] = []
+  const text = ((word.Parts as Node[] | undefined) ?? []).flatMap((part) =>
+    part.Type === "Lit" ? String(part.Value ?? "").split(/(\\[\s\S])/).map((s, i) => (i % 2 ? keep({ ...part, Value: s }) : s)) : [keep(part)]).join("")
+  function keep(part: Node): string { return `\x07${whole.push(part) - 1}\x07` }
+  const words = braces(text, false)
+  if (words.length === 1 && words[0] === text) return [word]
+  return words.map((w) => ({ Parts: w.split(/\x07(\d+)\x07/).flatMap((s, i) => (i % 2 ? [whole[Number(s)]!] : s ? [{ Type: "Lit", Value: s }] : [])) }))
 }
 
 /** The lists a word can stand for: an array's elements ($args), and the arguments a function on the line is called with ($1, $@). */
@@ -168,8 +188,7 @@ function combine(options: string[][][]): string[][] {
 
 /** The command's words with its variables filled in, each way the line could; the words as written stand for the ways past MAX_VARIANTS. */
 function variants(command: CommandInfo, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
-  // {-XPUT,address} is as many words as it has choices, before any variable is read.
-  const written = (command.path === undefined ? command.args : [command.path, ...command.args.slice(1)]).flatMap((word) => braces(word, SHELL_GROUP))
+  const written = command.path === undefined ? command.args : [command.path, ...command.args.slice(1)]
   const name = commandName(written[0]!)
   const splits = isFetcher(name) || SHELLS.has(name) || SCRIPT_JOINERS.has(name) || WORD_RUNNERS.has(name) || written[0]!.includes("$")
   const options = written.map((word) => fill(word, values, lists).flatMap((words) => {
@@ -179,8 +198,11 @@ function variants(command: CommandInfo, values: PossibleValues, lists: Map<strin
   }))
   const all = combine(options)
   if (options.reduce((ways, o) => ways * o.length, 1) >= MAX_VARIANTS) all.push([...written])
-  return all.map((words) => words.map((w) => w.replaceAll(EMPTY, "").replaceAll(QUOTED_BRACE, "{")))
+  return all.map((words) => words.map(unmarked))
 }
+
+/** A word without its marks. A variable still in front of an END is one nobody can read. */
+const unmarked = (word: string): string => word.replace(UNREAD_BEFORE_END, ANY).replaceAll(END, "").replaceAll(EMPTY, "")
 
 /** The words one word can become. */
 function fill(word: string, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
@@ -218,7 +240,7 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
   const runner = names.findIndex((n) => SHELLS.has(n) || SCRIPT_JOINERS.has(n))
   if (runner >= 0) {
     const rest = words.slice(runner + 1)
-    for (const script of [...rest, ...(SCRIPT_JOINERS.has(names[runner]!) ? [rest.join(" ")] : []), command.stdin ?? ""]) {
+    for (const script of [...rest, ...(SCRIPT_JOINERS.has(names[runner]!) ? [rest.join(" ")] : []), unmarked(command.stdin ?? "")]) {
       if (!/curl|wget/i.test(script) || !/\s/.test(script) || line.read.has(script)) continue
       line.read.add(script)
       if (depth >= MAX_DEPTH) { verdicts.push("unclear"); continue }
@@ -382,28 +404,44 @@ type Place = "gate" | "maybe" | "unknown" | "no"
 
 /** The worst of what an address's {a,b} and [1-9] stand for. */
 function addressOf(url: string, request: Request, line: Line): Place {
-  const places = braces(url.replace(UNREADABLE, ANY).replace(/\[\w+-\w+(?::\d+)?\]/g, ANY), CURL_GROUP).map((u) => placeOf(u, request, line))
+  const places = braces(url.replace(UNREADABLE, ANY).replace(/\[\w+-\w+(?::\d+)?\]/g, ANY), true).map((u) => placeOf(u, request, line))
   return (["gate", "maybe", "unknown"] as const).find((p) => places.includes(p)) ?? "no"
 }
 
-/** A brace group the shell makes words of: {a,b} or {1..9}, not the ${ of a variable. */
-const SHELL_GROUP = /(?<!\$)\{([^{},]*(?:,[^{},]*)+|[^{},]*\.\.[^{},]*)\}/
-/** A brace group curl makes addresses of, which can hold a single one. */
-const CURL_GROUP = /\{([^{}]*)\}/
+/** More brace groups than this in one word are not written out. */
+const MAX_BRACES = 200
 
-/** A word with its brace groups written out, the innermost first. Past MAX_VARIANTS ways, they are a part nobody can read. */
-function braces(word: string, group: RegExp): string[] {
-  let words = [word]
-  while (words.some((w) => group.test(w))) {
-    words = words.flatMap((w) => {
-      const m = w.match(group)
-      if (!m) return [w]
-      const choices = m[1]!.includes(",") ? m[1]!.split(",") : [m[1]!.includes("..") ? ANY : m[1]!]
-      return choices.map((choice) => w.replace(group, () => choice))
-    })
-    if (words.length > MAX_VARIANTS) return [word.replace(/\{.*\}/s, ANY)]
+/**
+ * A word with its brace groups written out, in the shell's order. The shell
+ * takes a group with a comma or a range; curl takes one with a single choice
+ * as well (`single`). Past MAX_VARIANTS ways, everything from the first brace
+ * on is a part nobody can read.
+ */
+function braces(word: string, single: boolean): string[] {
+  if (word.split("{").length > MAX_BRACES) return [word.replace(/\{[\s\S]*$/, ANY)]
+  for (let open = word.indexOf("{"); open >= 0; open = word.indexOf("{", open + 1)) {
+    const choices = groupAt(word, open)
+    if (!choices || (choices.list.length === 1 && !single && !choices.list[0]!.includes(".."))) continue
+    const list = choices.list.length === 1 && choices.list[0]!.includes("..") ? [ANY] : choices.list.flatMap((c) => braces(c, single))
+    const rest = braces(word.slice(choices.end + 1), single)
+    if (list.length * rest.length > MAX_VARIANTS) return [word.slice(0, open) + ANY]
+    return list.flatMap((choice) => rest.map((r) => word.slice(0, open) + choice + r))
   }
-  return words
+  return [word]
+}
+
+/** The choices of the brace group that opens at `open`, split at its own commas, and where it closes; null when it never does. */
+function groupAt(word: string, open: number): { list: string[]; end: number } | null {
+  const list: string[] = []
+  let depth = 0
+  let from = open + 1
+  for (let i = open; i < word.length; i++) {
+    const c = word[i]
+    if (c === "{") depth++
+    else if (c === "," && depth === 1) { list.push(word.slice(from, i)); from = i + 1 }
+    else if (c === "}" && --depth === 0) return { list: [...list, word.slice(from, i)], end: i }
+  }
+  return null
 }
 
 function placeOf(url: string, request: Request, line: Line): Place {
