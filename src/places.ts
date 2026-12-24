@@ -23,7 +23,7 @@
 
 import { basename, dirname, isAbsolute, join, resolve } from "path"
 import { realpathSync } from "fs"
-import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
+import { BINARY, extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { scanWriters, writesUnnamed } from "./vars.ts"
@@ -208,13 +208,15 @@ export function stopsAtFailure(ast: unknown): boolean {
   const stmts = (ast as Node | null)?.Stmts
   const chain = Array.isArray(stmts) ? andChain(stmts as Node[]) : null
   if (!chain) return false
-  // The last may be a pipe (`git push | tail`), as long as git only starts it.
+  // The last may be a pipe (`git push | tail`). What git is piped into, and
+  // what runs inside a word, may fail unseen, so it only prints and reads.
   const [first, ...piped] = pipeline(chain.at(-1)!)
-  return [...chain.slice(0, -1), first!, ...piped].every((s) => isPlain(s) && (s.Cmd as Node | undefined)?.Type === "CallExpr") &&
-    !piped.some(mentionsGit) && !substitutions(stmts).some(mentionsGit)
+  return [...chain.slice(0, -1), first!].every((s) => isPlain(s) && (s.Cmd as Node | undefined)?.Type === "CallExpr") &&
+    [...piped, ...substitutions(stmts)].every((node) => extractCommandInfos(node).every((c) => c.path === undefined && PRINTS.has(c.name)))
 }
 
-const mentionsGit = (node: unknown): boolean => /\bgit\b/.test(JSON.stringify(node))
+/** Commands that change nothing about where a line stands. */
+const PRINTS = new Set(["cat", "echo", "printf", "date", "pwd", "head", "tail", "grep", "wc", "cut", "tr", "sort", "uniq", "basename", "dirname", "mktemp", "tee"])
 
 function pipeline(stmt: Node): Node[] {
   const cmd = stmt.Cmd as Node | undefined

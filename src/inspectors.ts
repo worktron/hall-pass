@@ -10,7 +10,7 @@ import type { CommandInfo } from "./parser.ts"
 import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, hidesCommand, readAst } from "./parser.ts"
 import { assignmentInjects, injectsCode } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
-import { checkGitCommand, gitRuns } from "./git.ts"
+import { checkGitCommand, gitRuns, ranBeside } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { checkFilePath, checkNamedFiles, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
@@ -100,7 +100,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const command of commands) {
     const before = ctx.ranInside.length
     results.push(inner.evaluate(command))
-    inner.earlier = [...inner.earlier, [command.args], ...(command.name === "git" ? [] : ctx.ranInside.slice(before))]
+    inner.earlier = [...inner.earlier, [command.args], ...ranBeside(ctx.ranInside.slice(before), [command.args])]
   }
   return worst(results, safe)
 }

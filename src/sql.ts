@@ -146,6 +146,9 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
       if (FILE_OPTION[clientName]?.test(arg)) return undefined
+      // An option may be cut short: `--comm` is `--command`.
+      const long = arg.split("=")[0]!
+      if (long.length > 2 && !flags.has(long) && [...flags].some((f) => f.startsWith(long))) return undefined
       // Handle --flag=value form
       const eqFlag = [...flags].find((f) => arg.startsWith(f + "="))
       if (eqFlag) {
@@ -217,10 +220,11 @@ export function extractSqlFromPsql(command: string): string | null {
   return null
 }
 
-/** Options that run a file or a program, or write a file, beside the SQL on the line. */
+/** Options that run a file or a program, or write a file, beside the SQL on the line; long ones however short they are cut. */
 const FILE_OPTION: Record<string, RegExp> = {
-  psql: /^(?:-[aAbeEHlnqStwWxXz01]*[foL]|--(?:file|output|log-file))/,
-  mysql: /^--(?:tee|init-command|pager)/,
+  psql: /^(?:-[aAbeEHlnqStwWxXz01]*[foL]|--(?:fil|o|lo))/,
+  // `-Ne` and `-e<query>` hold SQL this file does not read out.
+  mysql: /^(?:--(?:te|ini|pag)|-(?!e$)[ABCEGHNVWXbcfinqrstvw]*e)/,
 }
 
 /**

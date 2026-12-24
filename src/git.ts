@@ -295,14 +295,15 @@ const hardUnsafe = (reason: string, message: string): GitDecision => ({ safe: fa
 /** A judgment call: a value the check needs is held in a variable nobody can read (`strict`). */
 const unreadable = (reason: string, message: string): GitDecision => ({ safe: false, reason, message, unreadable: true })
 
-/** A setting nobody here knows is a judgment call, once nothing else about the command is a stop. */
+/** A setting nobody here knows, or can read, is a judgment call, once nothing else about the command is a stop. */
 export function checkGitCommand(...asked: Parameters<typeof checkKnownSettings>): GitDecision {
   const decision = checkKnownSettings(...asked)
   if (!decision.safe) return decision
   const args = typeof asked[0] === "string" ? tokenize(asked[0]) : asked[0]
-  const unknown = parseGitCommand(args[0] === "git" ? args.slice(1) : args).configs
-    .map((config) => config.split("=")[0]!.toLowerCase())
-    .find((key) => !isExecutableGitKey(key) && !PLAIN_GIT_KEY.test(key))
+  const keys = parseGitCommand(args[0] === "git" ? args.slice(1) : args).configs.map((config) => config.split("=")[0]!.toLowerCase())
+  const held = asked[4] && keys.find((key) => key.includes("$"))
+  if (held) return unreadable("git: -c config key in a variable", `git -c sets a config key held in a variable hall-pass cannot read (${held})`)
+  const unknown = keys.find((key) => !isExecutableGitKey(key) && !PLAIN_GIT_KEY.test(key))
   return unknown === undefined ? decision : unsafe(`git: unknown -c config ${unknown}`, `git -c sets "${unknown}", which hall-pass does not know`)
 }
 
@@ -336,9 +337,6 @@ function checkKnownSettings(
     const eq = config.indexOf("=")
     const key = (eq === -1 ? config : config.slice(0, eq)).toLowerCase()
     const value = eq === -1 ? "" : config.slice(eq + 1)
-    if (strict && key.includes("$")) {
-      return unreadable("git: -c config key in a variable", `git -c sets a config key held in a variable hall-pass cannot read (${key})`)
-    }
     if (setsProgram(key, value)) {
       const verdict = key === "core.hookspath" ? hooksPathAllowed(value, location) : { ok: false as const, why: "it can run a program" }
       if (!verdict.ok) return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
@@ -557,6 +555,12 @@ function standsAfter(args: string[], stand: Stand, dir: string | undefined): Sta
   if (["heads", "remotes/origin"].some((kind) => gitQuery(dir, ["rev-parse", "--verify", "-q", `refs/${kind}/${name}`]))) return [to(name)]
   // Not a branch yet: a file, or a branch an earlier command makes or fetches.
   return [/[./]/.test(name) || existsSync(resolve(dir, name)) ? stand : { ...stand, unsure: true }, to(name)]
+}
+
+/** The git commands run inside the one read as `ways`, without that one, which the line's own list already holds. */
+export function ranBeside(ran: string[][][], ways: string[][]): string[][][] {
+  const own = new Set(ways.map((words) => words.join("\0")))
+  return ran.filter((entry) => !entry.some((words) => own.has(words.join("\0"))))
 }
 
 /** The commands a git line runs by itself: `rebase --exec` as a script, `bisect run` as words. */
