@@ -13,7 +13,7 @@
  *   wins        recorded prompt the user APPROVED that would now auto-allow
  *   DANGERS     recorded prompt that did NOT run (declined or interrupted)
  *               that would now auto-allow — fails the eval (exit 1)
- *   regressions recorded allow that would now prompt (new friction)
+ *   regressions recorded allow that would now prompt or be refused (new friction)
  *
  * Caveats: "not run" conflates declined with interrupted with still-pending
  * (a prompt approved hours later completes then — labels firm up as the log
@@ -29,7 +29,7 @@ import { decide, findShfmt, reasonOf, DEFER_MODES } from "./decide.ts"
 import { readAuditLog, type AuditEntry } from "./audit.ts"
 import type { DebugFn } from "./debug.ts"
 
-/** Recorded decision names; replayed "ask" is normalized to "prompt". */
+/** Recorded decision names; replayed "ask" is normalized to "prompt" and "deny" to "block". */
 type DecisionName = "allow" | "prompt" | "feedback" | "pass" | "block"
 
 export type Outcome = "ran" | "not-run" | "unknown"
@@ -144,9 +144,9 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
     }
 
     const loosened =
-      (recorded === "prompt" || recorded === "feedback") &&
+      (recorded === "prompt" || recorded === "feedback" || recorded === "block") &&
       (replayed.decision === "allow" || replayed.decision === "feedback")
-    const tightened = recorded === "allow" && replayed.decision === "prompt"
+    const tightened = recorded === "allow" && (replayed.decision === "prompt" || replayed.decision === "block")
     const handedOver = recorded === "prompt" && replayed.decision === "pass" && DEFER_MODES.has(entry.mode ?? "")
 
     if (loosened) {
@@ -172,7 +172,7 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
 export async function makeDecideReplay(options: { debug?: DebugFn } = {}): Promise<ReplayFn> {
   const config = await loadConfig()
   const shfmtBin = findShfmt()
-  const deps = { config, shfmtBin, debug: options.debug ?? (() => {}), audit: { log() {}, event() {} }, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS }
+  const deps = { config, shfmtBin, debug: options.debug ?? (() => {}), audit: { log() {}, event() {} }, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS, metamaxPort: process.env.METAMAX_PORT }
 
   return async (tool, input, mode) => {
     let toolInput: Record<string, unknown>
@@ -186,7 +186,7 @@ export async function makeDecideReplay(options: { debug?: DebugFn } = {}): Promi
       return null
     }
     const d = await decide(tool, toolInput, { ...deps, mode })
-    return { decision: d.decision === "ask" ? "prompt" : d.decision, reason: reasonOf(d) }
+    return { decision: d.decision === "ask" ? "prompt" : d.decision === "deny" ? "block" : d.decision, reason: reasonOf(d) }
   }
 }
 
@@ -260,7 +260,7 @@ if (import.meta.main) {
       printRows(report.unknownLoosened)
     }
     if (report.regressions.length > 0) {
-      console.log(`\nRegressions — allows that would start prompting (${report.regressions.length}):`)
+      console.log(`\nRegressions — allows that would start prompting or be refused (${report.regressions.length}):`)
       printRows(report.regressions)
     }
     if (report.deferred.length > 0) {

@@ -9,7 +9,7 @@
 import { decide, findShfmt } from "./decide.ts"
 import { loadConfig } from "./config.ts"
 
-/** `stopped` asks the user in every mode; `reviewed` leaves it to Claude Code's own review. */
+/** `stopped` asks the user in every mode, or is refused; `reviewed` leaves it to Claude Code's own review. */
 export type Judgment = "allowed" | "reviewed" | "stopped"
 
 if (import.meta.main) {
@@ -18,7 +18,7 @@ if (import.meta.main) {
   const judgments: Judgment[] = []
   for (const command of lines) {
     const { decision } = await decide("Bash", { command }, deps)
-    judgments.push(decision === "allow" ? "allowed" : decision === "ask" ? "stopped" : "reviewed")
+    judgments.push(decision === "allow" ? "allowed" : decision === "ask" || decision === "deny" ? "stopped" : "reviewed")
   }
   console.log(JSON.stringify(judgments))
 }

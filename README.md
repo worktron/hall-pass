@@ -135,6 +135,8 @@ So hall-pass is mode-aware. In `auto` mode, `plan` mode (which runs shell comman
 - git config keys that execute commands (`core.hooksPath`, …), except `core.hooksPath` set to the repository's own hook directory (see Layer 2)
 - `git push` to a protected branch (`main`, `staging`, …) of a network remote — the classifier approves pushes to any branch of the working repo, and a human checkpoint before those branches is the whole point of listing them. A local-path remote or a throwaway repository under a temp directory is not protected (see Layer 2)
 
+One thing is **refused** instead of asked about, in every mode and under Codex too: writing metamax's permission gate, `PUT /api/settings/gate` on its node (port 6201 or `METAMAX_PORT`, by any host name). That setting decides whether hall-pass reviews the threads metamax starts afterwards, so only the user changes it, in metamax's Settings. `curl` and `wget` are read in every form the line can give them: flags in any order, variables, arrays and function arguments, a wrapper, a `bash -c` or `eval` script, any body. Reading the gate, metamax's other routes and a scratch metamax on another port are unaffected, and a write whose path or method nobody can read is a judgment call. A program that builds the request in its own code (`bun -e`, `python -c`, a script file) and a `curl -K` or `wget -i` file are not read (see `src/metamax-gate.ts`).
+
 In `default` (Manual) and `acceptEdits` mode nothing changes: Claude Code would prompt natively for the same command, so hall-pass's `ask` costs nothing and carries a better message. `allow` decisions are unchanged in every mode — a safelisted command never waits on the classifier.
 
 Deferred decisions are recorded in the audit log as `pass` with reason `deferred: <original reason>`, so `bun run stats` shows what would have prompted in Manual mode and whether the classifier let it through, and `bun run eval` lists what a policy change hands over. To turn this off and prompt for everything as before, set `[classifier] defer = false` in the config.
@@ -320,7 +322,7 @@ When enabled, writes one JSON line per decision to `~/.config/hall-pass/audit.js
 {"ts":"2025-01-15T10:30:01.000Z","tool":"Write","input":"/project/.env","decision":"prompt","reason":"matches protected path **/.env","layer":"paths"}
 ```
 
-Fields: `ts` (ISO 8601), `tool` (Bash/Write/Edit), `input` (command or file path), `decision` (allow/prompt/pass/feedback), `reason` (human-readable; a judgment call handed to the auto-mode classifier is a `pass` with reason `deferred: <what would have prompted>`), `layer` (safelist/git/sql/paths/classifier/unknown), plus `session`, `mode` (Claude Code's permission mode), and `tool_use_id`.
+Fields: `ts` (ISO 8601), `tool` (Bash/Write/Edit), `input` (command or file path), `decision` (allow/prompt/pass/feedback, or block for a refusal), `reason` (human-readable; a judgment call handed to the auto-mode classifier is a `pass` with reason `deferred: <what would have prompted>`), `layer` (safelist/git/sql/paths/classifier/unknown), plus `session`, `mode` (Claude Code's permission mode), and `tool_use_id`.
 
 ### Asking hall-pass from another program
 
@@ -347,6 +349,8 @@ Input from Claude Code: { tool_name, tool_input }
          |
          +-- Bash tool?
                Parse command with shfmt
+               |
+               Writes metamax's permission gate? → refuse, in every mode
                |
                For each command invocation:
                |
@@ -379,6 +383,7 @@ src/
   codex.ts       Decision → Codex output mapping (deny hard stops, no "ask")
   decide.ts      The decision: pre-parse hard stops, per-command evaluation,
                  auto-mode deferral (DEFER_MODES)
+  metamax-gate.ts  Refuses a curl or wget that writes metamax's permission gate
   patch.ts       apply_patch parser + path/secret checks over each file
   diag.ts        Diagnostic log shared by the entry points
   parser.ts      AST walker — extracts command names from shfmt JSON

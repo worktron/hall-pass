@@ -96,7 +96,7 @@ export const SOURCE_CODE_EXTENSIONS = new Set([
 /** Default read-only path patterns — reads allowed, writes/deletes blocked. */
 export const DEFAULT_READ_ONLY_PATHS = ["**/.env", "**/.env.*"];
 
-const DEFAULT_CONFIG: HallPassConfig = {
+export const DEFAULT_CONFIG: HallPassConfig = {
   commands: { safe: [], db_clients: [], safe_scripts: [] },
   git: { protected_branches: [], safe_subcommands: [] },
   paths: {

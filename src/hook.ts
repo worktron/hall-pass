@@ -12,6 +12,7 @@
  *   { permissionDecision: "allow" }                     = auto-approve
  *   { permissionDecision: "allow", additionalContext }  = auto-approve + nudge Claude
  *   { permissionDecision: "ask" }                       = prompt user for permission
+ *   { permissionDecision: "deny" }                      = refused; the reason goes to Claude
  *   (no output)                                         = step aside, let Claude Code decide
  *
  * Also handles two observe-only events for outcome monitoring (no decision,
@@ -48,6 +49,12 @@ function emit(decision: HookDecision): never {
       diag(`PROMPT ${decision.reason}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: decision.message },
+      }))
+      process.exit(0)
+    case "deny":
+      diag(`DENY ${decision.reason}`)
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.message },
       }))
       process.exit(0)
     case "pass":
@@ -112,5 +119,5 @@ const debug = createDebug(config)
 const audit = createAudit(config, ctx)
 const shfmtBin = findShfmt()
 
-const decision = await decide(toolName, toolInput, { config, shfmtBin, debug, audit, mode: ctx.mode, cwd, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS })
+const decision = await decide(toolName, toolInput, { config, shfmtBin, debug, audit, mode: ctx.mode, cwd, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS, metamaxPort: process.env.METAMAX_PORT })
 emit(decision)

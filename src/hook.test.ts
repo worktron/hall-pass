@@ -35,6 +35,8 @@ function toResult(d: HookDecision): HookResult {
       return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: d.suggestion } }) }
     case "ask":
       return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: d.message } }) }
+    case "deny":
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: d.message } }) }
     case "pass":
       return { exitCode: 0, stderr: "", stdout: "" }
   }
