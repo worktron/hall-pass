@@ -75,7 +75,7 @@ export interface EvalContext {
   earlier: string[][][]
   /** Each of those has worked by the time this one runs (stopsAtFailure). */
   allWorked?: boolean
-  /** The git commands the scripts inside the current command ran, each beside nothing at all: it may not have worked. */
+  /** The git commands run by or inside the current one (`bash -c`, `env`), each beside nothing at all: it may not have worked. */
   ranInside: string[][][]
   /**
    * Set when the words have had every value the line can pin down substituted
@@ -524,7 +524,7 @@ function dbClientInspect(cmdInfo: CommandInfo): EvalResult {
   const inlineSql = extractSqlFromArgs(name, args)
 
   const sources = [inlineSql, stdin].filter((s): s is string => s !== null && s !== undefined)
-  if (sources.length > 0 && sources.every(isSqlReadOnly)) {
+  if (inlineSql !== undefined && sources.length > 0 && sources.every(isSqlReadOnly)) {
     return { decision: "allow", reason: `db read-only: ${name}` }
   }
   return { decision: "prompt", reason: `db client: ${name}`, message: `"${name}" session may modify data` }

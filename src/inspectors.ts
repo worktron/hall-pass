@@ -100,8 +100,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const command of commands) {
     const before = ctx.ranInside.length
     results.push(inner.evaluate(command))
-    inner.earlier = [...inner.earlier, [command.args], ...ctx.ranInside.slice(before)]
-    if (command.name === "git") ctx.ranInside.push([["true"], command.args])
+    inner.earlier = [...inner.earlier, [command.args], ...(command.name === "git" ? [] : ctx.ranInside.slice(before))]
   }
   return worst(results, safe)
 }
@@ -398,6 +397,7 @@ export const INSPECTORS: Record<string, Inspector> = {
       if (decision.safe) return allow("git: safe")
       return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
     })
+    ctx.ranInside.push([["true"], cmdInfo.args])
     const runs = gitRuns(cmdInfo.args)
     for (const script of runs.scripts) results.push(judgeScript(script, ctx, allow("git: safe")) ?? prompt("git: --exec script", "git rebase --exec runs a script hall-pass cannot parse"))
     if (runs.command) results.push(ctx.evaluate({ name: runs.command[0]!, args: runs.command, assigns: [] }))

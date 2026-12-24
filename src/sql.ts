@@ -108,9 +108,11 @@ const SHORT_OPTS: Record<string, { boolean: string; value: string; sql: string }
  *   sqlite3 db.sqlite "SELECT ..."  (positional after db path)
  *
  * Args come from the shfmt parser, so quotes are already stripped.
- * Returns null if no inline SQL found (e.g., interactive session).
+ * Returns null if no inline SQL found (e.g., interactive session), and
+ * undefined when an option runs or writes something else, or is not known:
+ * then nothing about the command says it only reads.
  */
-export function extractSqlFromArgs(clientName: string, args: string[]): string | null {
+export function extractSqlFromArgs(clientName: string, args: string[]): string | null | undefined {
   const flags = SQL_FLAGS[clientName]
 
   // sqlite3: SQL is a positional arg (the one after the database path)
@@ -120,7 +122,7 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
     const positional: string[] = []
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
-      if (arg === "-cmd" || arg === "-init") return null
+      if (arg === "-cmd" || arg === "-init") return undefined
       if (arg === "-separator" || arg === "-newline") {
         i++ // skip value
       } else if (arg.startsWith("-")) {
@@ -143,7 +145,7 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
     const collected: string[] = []
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
-      if (FILE_OPTION[clientName]?.test(arg)) return null
+      if (FILE_OPTION[clientName]?.test(arg)) return undefined
       // Handle --flag=value form
       const eqFlag = [...flags].find((f) => arg.startsWith(f + "="))
       if (eqFlag) {
@@ -184,7 +186,7 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
             break
           }
           if (!short.boolean.includes(ch)) {
-            return null // unknown letter — don't guess, force a prompt
+            return undefined // unknown letter — don't guess, force a prompt
           }
         }
       }

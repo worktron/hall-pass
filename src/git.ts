@@ -295,7 +295,18 @@ const hardUnsafe = (reason: string, message: string): GitDecision => ({ safe: fa
 /** A judgment call: a value the check needs is held in a variable nobody can read (`strict`). */
 const unreadable = (reason: string, message: string): GitDecision => ({ safe: false, reason, message, unreadable: true })
 
-export function checkGitCommand(
+/** A setting nobody here knows is a judgment call, once nothing else about the command is a stop. */
+export function checkGitCommand(...asked: Parameters<typeof checkKnownSettings>): GitDecision {
+  const decision = checkKnownSettings(...asked)
+  if (!decision.safe) return decision
+  const args = typeof asked[0] === "string" ? tokenize(asked[0]) : asked[0]
+  const unknown = parseGitCommand(args[0] === "git" ? args.slice(1) : args).configs
+    .map((config) => config.split("=")[0]!.toLowerCase())
+    .find((key) => !isExecutableGitKey(key) && !PLAIN_GIT_KEY.test(key))
+  return unknown === undefined ? decision : unsafe(`git: unknown -c config ${unknown}`, `git -c sets "${unknown}", which hall-pass does not know`)
+}
+
+function checkKnownSettings(
   argsOrCommand: string[] | string,
   customProtectedBranches?: Set<string>,
   customSafeSubcommands?: Set<string>,
@@ -321,7 +332,6 @@ export function checkGitCommand(
   // Check for dangerous -c config values (e.g., git -c core.fsmonitor="evil" status).
   // core.hooksPath pointing at the repo's own hook directory is how a metamax
   // worktree commits (T3a set scripts/git-hooks): allowed, every other value stops.
-  let unknownKey: string | undefined
   for (const config of configs) {
     const eq = config.indexOf("=")
     const key = (eq === -1 ? config : config.slice(0, eq)).toLowerCase()
@@ -332,9 +342,8 @@ export function checkGitCommand(
     if (setsProgram(key, value)) {
       const verdict = key === "core.hookspath" ? hooksPathAllowed(value, location) : { ok: false as const, why: "it can run a program" }
       if (!verdict.ok) return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
-    } else if (!isExecutableGitKey(key) && !PLAIN_GIT_KEY.test(key)) unknownKey ??= key
+    }
   }
-  if (unknownKey) return unsafe(`git: unknown -c config ${unknownKey}`, `git -c sets "${unknownKey}", which hall-pass does not know`)
   const program = programOption(subcommand, flags, rest)
   if (program) return hardUnsafe(`git: ${subcommand} ${program}`, `git ${subcommand} ${program} runs a program it is given`)
 

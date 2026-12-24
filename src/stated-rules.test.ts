@@ -501,6 +501,7 @@ const RULES: Rule[] = [
     like: "git push origin main",
     stopped: [
       "git push origin refs/heads/main",
+      "git -c foo.bar=1 push origin main",
       "git push origin HEAD:refs/heads/main",
       "git push origin +main",
       "git push --all origin",
@@ -605,6 +606,10 @@ const RULES: Rule[] = [
       "sqlite3 -cmd \".shell frobnicate\" a.db \"select 1\"",
       "psql --file=w.sql -c \"select 1\"",
       "mysql --init-command=\"drop table t\" -e \"select 1\"",
+      // A query that reads, on standard input, does not answer for these.
+      "psql -c 'drop table t' -o /dev/null <<< 'select 1'",
+      "psql -Qc 'drop table t' <<< 'select 1'",
+      "sqlite3 -cmd '.headers on' a.db 'drop table t' <<< 'select 1'",
     ],
   },
   {
@@ -889,9 +894,10 @@ describe("where a command runs decides what it touches", () => {
   test("a push that names no branch goes where the line left the repository", async () => {
     const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push"]
     expect(await judge(onMain, copy)).toEqual(onMain.map(() => "stopped"))
-    expect(await judge(["git switch -c x && git push -u origin HEAD"], copy)).toEqual(["allowed"])
+    const surelyOnX = ["git switch -c x && git push -u origin HEAD", 'git switch -c x && git commit -m "$(cat m)" && git push 2>&1 | tail -3']
+    expect(await judge(surelyOnX, copy)).toEqual(surelyOnX.map(() => "allowed"))
     // The switch may have failed, which leaves the line on main.
-    const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push"]
+    const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push", "OUT=$(git switch -c x 2>&1); git push", "(git switch -c x; git push)", "if true; then git switch -c x; git push; fi", "git switch x | git push"]
     expect(await judge(perhapsOnMain, copy)).toEqual(perhapsOnMain.map(() => "reviewed"))
 
     const toMain = [
@@ -907,6 +913,8 @@ describe("where a command runs decides what it touches", () => {
       "git switch main; git push",
       "bash -c 'git switch main'; git push",
       "eval 'git switch main' && git push",
+      "command git switch main && git push",
+      "env A=1 git switch main && git push",
     ]
     expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
     const nobodyKnows = ["cd $X && git push", "git switch $X && git push"]

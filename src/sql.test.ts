@@ -56,7 +56,7 @@ describe("extractSqlFromArgs", () => {
 
     test("unknown bundled letter aborts extraction (fail safe)", () => {
       const args = ["psql", "-tQc", "SELECT 1"]
-      expect(extractSqlFromArgs("psql", args)).toBeNull()
+      expect(extractSqlFromArgs("psql", args)).toBeUndefined()
     })
 
     test("multiple -c flags are ALL collected", () => {
@@ -113,7 +113,7 @@ describe("extractSqlFromArgs", () => {
 
     test("with -cmd, which runs its value too, nothing is trusted", () => {
       const args = ["sqlite3", "-cmd", ".headers on", "test.db", "SELECT 1"]
-      expect(extractSqlFromArgs("sqlite3", args)).toBeNull()
+      expect(extractSqlFromArgs("sqlite3", args)).toBeUndefined()
     })
 
     test("no SQL arg returns null (interactive)", () => {

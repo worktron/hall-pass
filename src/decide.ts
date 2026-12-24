@@ -405,7 +405,8 @@ export async function decide(
   for (const cmdInfo of commandInfos) {
     ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
-    ctx.earlier = strictCtx.earlier = [...ctx.earlier, waysToRead(cmdInfo, values, scope), ...ctx.ranInside]
+    const ways = waysToRead(cmdInfo, values, scope)
+    ctx.earlier = strictCtx.earlier = [...ctx.earlier, ways, ...(ways.some((words) => words[0] === "git") ? [] : ctx.ranInside)]
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })
 

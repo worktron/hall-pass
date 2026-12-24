@@ -173,18 +173,18 @@ function leadsWithCd(ast: unknown): boolean {
   if (!chain || at < 0) return false
   const cmd = chain[at]!.Cmd as Node | undefined
   // `! cd` goes on when the cd failed, and a `$(…)` before the cd or in it runs where the line started.
-  if (cmd?.Type !== "CallExpr" || !isPlain(chain[at]!) || runsInside([...stmts.slice(0, -1), ...chain.slice(0, at + 1)])) return false
+  if (cmd?.Type !== "CallExpr" || !isPlain(chain[at]!) || substitutions([...stmts.slice(0, -1), ...chain.slice(0, at + 1)]).length > 0) return false
   const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
   return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
 }
 
 const isPlain = (stmt: Node): boolean => !stmt.Negated && !stmt.Background && !stmt.Coprocess
 
-/** Whether a command runs inside these words: `$(…)` or `<(…)`. */
-function runsInside(node: unknown): boolean {
-  if (!node || typeof node !== "object") return false
+/** The commands that run inside these words: each `$(…)` and `<(…)`. */
+function substitutions(node: unknown): Node[] {
+  if (!node || typeof node !== "object") return []
   const type = (node as Node).Type
-  return type === "CmdSubst" || type === "ProcSubst" || Object.values(node).some(runsInside)
+  return type === "CmdSubst" || type === "ProcSubst" ? [node as Node] : Object.values(node).flatMap(substitutions)
 }
 
 /** The statements of a script that is one `a && b && c`, after plain assignments; null for any other. */
@@ -207,7 +207,18 @@ function andChain(stmts: Node[]): Node[] | null {
 export function stopsAtFailure(ast: unknown): boolean {
   const stmts = (ast as Node | null)?.Stmts
   const chain = Array.isArray(stmts) ? andChain(stmts as Node[]) : null
-  return chain !== null && chain.slice(0, -1).every((s) => isPlain(s) && (s.Cmd as Node | undefined)?.Type === "CallExpr")
+  if (!chain) return false
+  // The last may be a pipe (`git push | tail`), as long as git only starts it.
+  const [first, ...piped] = pipeline(chain.at(-1)!)
+  return [...chain.slice(0, -1), first!, ...piped].every((s) => isPlain(s) && (s.Cmd as Node | undefined)?.Type === "CallExpr") &&
+    !piped.some(mentionsGit) && !substitutions(stmts).some(mentionsGit)
+}
+
+const mentionsGit = (node: unknown): boolean => /\bgit\b/.test(JSON.stringify(node))
+
+function pipeline(stmt: Node): Node[] {
+  const cmd = stmt.Cmd as Node | undefined
+  return cmd?.Type === "BinaryCmd" && cmd.Op !== BINARY.and && cmd.Op !== BINARY.or ? [...pipeline(cmd.X as Node), ...pipeline(cmd.Y as Node)] : [stmt]
 }
 
 /** A statement that only sets variables. Not HOME, which `cd ~/x` reads. */
