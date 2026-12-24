@@ -436,6 +436,12 @@ export async function decide(
     if (result.decision === "allow" && result.grant) granted ??= result.reason
   }
 
+  // Asked once the whole line is read: a loop runs a shell again after what follows it.
+  if (ctx.startupFile.maySet && ctx.startupFile.shell) {
+    audit.log({ tool: "Bash", input: command, decision: "prompt", reason: "dangerous env: ENV", layer: "evaluate" })
+    return hardStop("dangerous env: ENV", `Sets "ENV", a file an interactive "${ctx.startupFile.shell}" runs first`)
+  }
+
   // Precedence once every command has been seen: a judgment call, then an
   // unknown command, then a nudge, which is an allow with advice attached and
   // so speaks only for a line with nothing else to answer.

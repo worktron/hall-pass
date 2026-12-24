@@ -798,7 +798,7 @@ const RULES: Rule[] = [
   {
     title: "a variable called ENV is a deployment target unless it holds a file",
     stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls", "ENV=x sh -ic ls", "env ENV=x sh -ic ls", "export ENV=x; bash --posix -i -c ls", "bash -c 'ENV=x sh -ic ls'", "ENV=x bash -c 'sh -ic ls'", "export ENV=x; eval 's\"\"h -ic ls'", "ENV=x sh 2>&1 -ic ls", "S=/bin/sh; ENV=x $S -ic ls", "ENV=x $'sh' -ic ls", "read ENV < a; export ENV; sh -ic ls",
-      "env $'ENV=x' sh -ic ls", "env $'\\x45NV=x' sh -ic ls", "bash -c \"env \\$'\\\\x45NV=x' sh -ic ls\"", "export $'\\x45NV=x'; sh -ic ls", "eval \"export \\$'\\\\x45NV=x'\"; sh -ic ls", "ENV=x dash -ic ls", "ENV=x sh +x -ic ls", "ENV=x bash --posix --rcfile f -ic ls"],
+      "env $'ENV=x' sh -ic ls", "env $'\\x45NV=x' sh -ic ls", "bash -c \"env \\$'\\\\x45NV=x' sh -ic ls\"", "export $'\\x45NV=x'; sh -ic ls", "eval \"export \\$'\\\\x45NV=x'\"; sh -ic ls", "for i in 1 2; do sh -ic ls; eval \"export \\$'\\\\x45NV=x'\"; done", "ENV=x dash -ic ls", "ENV=x sh +x -ic ls", "ENV=x bash --posix --rcfile f -ic ls"],
     allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls", "ENV=staging sh -c ls", "NODE_ENV=test bash -ic ls", "ENV=staging bash -c ls && sed -i.bak s/a/b/ a", "bash -c ls\ngrep -i ENV README.md", "rg 'ENV=x sh -ic ls' a"],
   },
   {
