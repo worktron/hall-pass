@@ -40,14 +40,6 @@ Goal: when hall-pass asks about an `op` command, its question names the command 
 Done when: a test shows the question for `op --account rides read op://agents/x/credential` says "op: read", and for `op --format json item get Key` says "op: item get".
 Touches: src/inspectors.ts (op), src/inspectors.test.ts.
 
-## record-unknown-command-names · The audit log records which commands were unknown, so the weekly view stops replaying
-Written by: hall-pass/stats-weekly-view
-Goal: an idea, not a fault. A decision that abstains on "unknown commands in pipeline" is logged without the commands that made it, so `bun run stats --weekly` (src/weekly.ts) names them by replaying each such line through today's `decide()`: about a minute for two busy weeks (about 4,000 distinct lines), judged with today's rules and the current folder rather than the ones in force then. Record the names on the decision entry instead (for example an `unknown` list, filled from the per-command `unknown: <name>` reasons decide.ts already computes), and have the weekly view read them, keeping the replay only for entries written before the field existed. This changes what every hook call writes, so it needs a plan: the field's name, a cap for long pipelines, and how stats and eval read entries with and without it.
-Done when: a new "unknown commands in pipeline" entry carries its unknown command names, `stats --weekly` names them from the log without replaying such entries, and a test covers entries with and without the field.
-Do not touch: the existing audit log files (read only); the default `bun run stats` report.
-Needs: nothing.
-Touches: src/decide.ts, src/audit.ts, src/weekly.ts, their tests.
-
 ## push-after-cd-into-scratch · A push to main inside a throwaway repo reached by `cd` is not a hard stop
 Written by: hall-pass/hall-pass-weekly-checkin
 Goal: a fault. A line that does `cd <scratchpad folder>` and then pushes `main` of a repository there is a hard stop today, even when the folder really is a scratchpad (checked with today's rules on main c9faab2, 2026-11-23). The protected-push rule already lets a throwaway repository through (`pushStaysLocal` in src/git.ts, which calls `isScratchDir` from src/repo.ts), but it judges the folder the hook was called from (hook `cwd`, adjusted only by `git -C`), so a `cd` earlier in the same line is never seen. In the week of 16 to 23 Nov, 6 of the 10 push prompts were agents testing landing scripts against bare repos under their scratchpad or `mktemp -d`, and none ran: the prompt stopped the test work. Follow a `cd` to a literal or proven-variable path earlier in the line when choosing the repository folder for git. A `cd` to a path nobody can read (`cd $T` after `T=$(mktemp -d)`) keeps the hard stop unless the evaluator already proves it is a temp folder. Check why `cd` was not followed before (the cd holes closed in PRs #42 to #46) and keep those closed.
