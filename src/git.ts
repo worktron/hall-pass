@@ -298,8 +298,15 @@ const unreadable = (reason: string, message: string): GitDecision => ({ safe: fa
 /** A setting nobody here knows, or can read, is a judgment call, once nothing else about the command is a stop. */
 export function checkGitCommand(...asked: Parameters<typeof checkKnownSettings>): GitDecision {
   const decision = checkKnownSettings(...asked)
+  if (!decision.safe && decision.hard) return decision
+  const [command, ...others] = asked
+  const args = typeof command === "string" ? tokenize(command) : command
+  // A value with a space in it is one word in quotes, and several without: a push stops if either does.
+  if (args.includes("push") && args.some((word) => /\s/.test(word))) {
+    const split = checkKnownSettings(args.flatMap((word) => word.trim().split(/\s+/)), ...others)
+    if (!split.safe && split.hard) return split
+  }
   if (!decision.safe) return decision
-  const args = typeof asked[0] === "string" ? tokenize(asked[0]) : asked[0]
   const keys = parseGitCommand(args[0] === "git" ? args.slice(1) : args).configs.map((config) => config.split("=")[0]!.toLowerCase())
   const held = asked[4] && keys.find((key) => key.includes("$"))
   if (held) return unreadable("git: -c config key in a variable", `git -c sets a config key held in a variable hall-pass cannot read (${held})`)
@@ -447,8 +454,7 @@ function checkKnownSettings(
     const flag = subcommand === "push" ? hardUnsafe : unsafe
     let unknownTarget: string | undefined
     const isPush = subcommand === "push"
-    // No remote or branch has a space in its name, so a value with one is several words, an option first or not.
-    const words = (isPush ? [...flags.filter((f) => /\s/.test(f)), ...rest].flatMap((word) => word.trim().split(/\s+/)).filter((word) => !word.startsWith("-")) : rest).flatMap((word) => braces(word))
+    const words = rest.flatMap((word) => braces(word))
     const pushesAll = isPush && flags.some((f) => ["--all", "--branches", "--mirror"].includes(f))
     const refspecs = pushesAll ? [rest[0] ?? "origin", "*"] : words
     // A push that names no branch, or HEAD, goes to the branch it stands on.

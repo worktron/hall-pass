@@ -505,6 +505,8 @@ const RULES: Rule[] = [
       "O='origin main'; git push $O",
       "O='-f origin main'; git push $O",
       "B='main --force'; git push origin $B",
+      "git push -o '/tmp hello' origin main",
+      "git push -o'x y' origin main",
       "git -c $K=1 push origin main",
       "git push origin HEAD:refs/heads/main",
       "git push origin +main",
