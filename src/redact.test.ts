@@ -258,7 +258,7 @@ describe('redactSecrets: what the first review found', () => {
 
   test('a passphrase that opens or ends with a space, or holds a word in backticks, is blanked whole', () => {
     expect(redactSecrets("mysql --password 'correct horse battery staple ' db")).toBe("mysql --password '[redacted]' db")
-    for (const s of [' correct horse battery', '& correct horse battery', '; secret value']) {
+    for (const s of [' correct horse battery', ' correct horse battery ', '& correct horse battery', '; secret value']) {
       expect(redactSecrets(`DB_PASSWORD='${s}' bun x`)).toBe("DB_PASSWORD='[redacted]' bun x")
       if (s.length >= 16) expect(redactSecrets(`mysql --password '${s}' db`)).toBe("mysql --password '[redacted]' db")
     }
@@ -303,7 +303,10 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----; some-tool --upload ~/work')).toBe('echo [redacted]; some-tool --upload ~/work')
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----\nsome-tool --upload ~/work')).toBe('echo [redacted]\nsome-tool --upload ~/work')
-    // A cut-off key still goes whole, its headers included.
+    // Arguments between two strings stay too.
+    expect(redactSecrets('grep -rn "token=" src --include "*.ts"')).toBe('grep -rn "token=" src --include "*.ts"')
+    // A cut-off key still goes whole, its headers, indents and line endings included.
+    for (const eol of ['\n', '\r\n', '\n    ']) expect(redactSecrets(['-----BEGIN RSA PRIVATE KEY-----', run(B64, 64), run(B64, 64)].join(eol))).toBe(REDACTED)
     expect(redactSecrets(`-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${run(B64, 64)}\n${run(B64, 64)}`)).toBe(REDACTED)
   })
 
@@ -315,6 +318,12 @@ describe('redactSecrets: what the first review found', () => {
     for (const unit of ['key="', 'key=\'a b;', '$(a ', '`', ' a', '; ']) {
       const out = redactSecrets(`key="${unit.repeat(20_000)}z" ls`)
       expect(out.endsWith(' ls')).toBe(true)
+    }
+    // A value that never closes on its line: each `\'` must read one way only,
+    // or the time doubles with every one.
+    for (const unit of ["\\'a", '\\"a', "\\' ", '\\\\']) {
+      const open = `password="${unit.repeat(20_000)}\n`
+      expect(redactSecrets(open).endsWith('\n')).toBe(true)
     }
   })
 })
@@ -328,6 +337,8 @@ test('the troubleshooting log writes a secret in any line as [redacted], and kee
     diag('tool=Bash cmd=ls fields=command,description mode=auto id=call_1')
     const lines = readFileSync(path, 'utf8').trimEnd().split('\n')
     expect(lines[0]).toEndWith("[codex] PROMPT A URL's host cannot be read (https://$HOST/v1?api_key=[redacted])")
+    diag(`DENY ${'long '.repeat(300_000)}`)
+    expect(readFileSync(path, 'utf8').length).toBeLessThan(5_000)
     expect(lines[1]).toEndWith('tool=Bash cmd=ls fields=command,description mode=auto id=call_1')
   } finally {
     rmSync(dir, { recursive: true, force: true })

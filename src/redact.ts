@@ -58,7 +58,7 @@ const REFERENCE = '(?!\\\\?\\$|op://)'
  *  escaped quote. A `\'` where a word ends is not one: a backslash is itself in
  *  a single-quoted shell string, so the string ends there. The name is followed
  *  by `=`, a colon, JSON's quote and colon, or a space after a flag. */
-const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\(?:[^\\n']|'(?!\\s|[;|&)]|$))|\\\\(?=')|[^\\n\\\\]))+)\\3\\4`, 'gi')
+const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\(?:[^\\n']|'(?!\\s|[;|&)]|$))|\\\\(?='(?:\\s|[;|&)]|$))|[^\\n\\\\]))+)\\3\\4`, 'gi')
 
 /** Whether a quoted value is really the text between two strings, taken for one
  *  because the first one's closing quote looks like an opening quote:
@@ -67,10 +67,11 @@ const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${R
  *  leads up to the next string: it ends in a space, or opens and ends on
  *  punctuation. A passphrase of words does none of these, and one cut short by a
  *  quote inside `$(…` ends where the command does. */
-function betweenStrings(value: string): boolean {
+function betweenStrings(value: string, next: string): boolean {
   const after = value.replace(/^\[redacted\]/, '')
   if (/^[;|&)<>,+]{1,2}\s/.test(after)) return /\s$/.test(after) || /[;|&()<>,+=$/-]/.test(after.slice(2))
-  if (/^\s/.test(after)) return /[;|&()<>,+=$/]/.test(after)
+  // Words alone, a space at each end: arguments when a string opens right after.
+  if (/^\s/.test(after)) return /[;|&()<>,+=$/]/.test(after) || (/\s$/.test(after) && /[^\s;|&)]/.test(next))
   if (!/[;|&()<>,+=]/.test(value)) return false
   if (value !== value.trimEnd()) return value.lastIndexOf('$(') <= value.lastIndexOf(')')
   return /^[;|&)<>,+]/.test(after) && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
@@ -95,7 +96,7 @@ function redactQuoted(text: string): string {
     // Anywhere but straight after `=`, only a value long enough for a key:
     // `{"key": "name"}` stays, and so does a path or an address.
     if (sep !== '=' && (value!.length < 16 || /^(?:[~./]|[a-z]+:\/\/)/.test(value!))) continue
-    if (betweenStrings(value!)) continue
+    if (betweenStrings(value!, text.charAt(from + value!.length + escape!.length + 1))) continue
     let blanked = ''
     let at = 0
     for (const run of value!.matchAll(COMMAND)) {
@@ -118,7 +119,7 @@ const SHAPES: Array<[RegExp, string]> = [
   // separator, neither of which a key holds, and over the next line only while
   // that is key material, so a command that only prints the header does not
   // hide what follows it.
-  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&\n]*(?:\n(?:[A-Za-z0-9+/=]{16,}|[A-Z][\w-]*:[^'"`;|&\n]*|)(?=\s|$|['"`;|&]))*)/g, REDACTED],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&\n]*(?:[ \t\r]*\n[ \t]*(?:[A-Za-z0-9+/=]{16,}|[A-Z][\w-]*:[^'"`;|&\n]*|)(?=\s|$|['"`;|&]))*)/g, REDACTED],
   [new RegExp(`${START}(?:${PREFIXES.join('|')})${TAIL}`, 'g'), REDACTED],
   // Every other `sk-` key: OpenAI's older ones, 48 letters and digits, and
   // vendors with a prefix of their own (`sk-or-v1-`). A fragment under 20 is
