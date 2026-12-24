@@ -54,20 +54,22 @@ const NAMED = '(?<![A-Za-z0-9_.-])(?=[A-Za-z0-9_.-]*?(?:key|token|secret|passwor
 const REFERENCE = '(?!\\\\?\\$|op://)'
 
 /** A secret's name and its value in quotes, plain or escaped (`\"…\"`), read to
- *  the closing one: a space or `&` inside is part of the value. The name is
+ *  the closing one: a space or `&` inside is part of the value, and so is an
+ *  escaped quote, but never `\'`, which ends a shell string. The name is
  *  followed by `=`, a colon, JSON's quote and colon, or a space after a flag. */
-const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\[^\\n]|[^\\n\\\\]))+)\\3\\4`, 'gi')
+const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\[^\\n']|\\\\(?=')|[^\\n\\\\]))+)\\3\\4`, 'gi')
 
 /** Whether a quoted value is really the text between two strings, taken for one
  *  because the first one's closing quote looks like an opening quote:
- *  `"key="; rm x; echo "done"`. It leads up to the next string, so it ends in a
- *  space, or opens and ends on punctuation. A passphrase does neither, and one
- *  cut short by a quote inside `$(…` ends where the command does. */
+ *  `"key="; rm x; echo "done"`. It opens with a space or a separator and a
+ *  space, or it holds shell punctuation and leads up to the next string: it ends
+ *  in a space, or opens and ends on punctuation. A passphrase does none of
+ *  these, and one cut short by a quote inside `$(…` ends where the command does. */
 function betweenStrings(value: string): boolean {
-  const opens = /^(?:\[redacted\])?[\s;|&)<>,+]/.test(value)
-  const cutInCommand = value.lastIndexOf('$(') > value.lastIndexOf(')')
-  if (value !== value.trimEnd()) return opens || !cutInCommand
-  return opens && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
+  if (/^(?:\[redacted\])?(?:\s|[;|&)<>,+]{1,2}\s)/.test(value)) return true
+  if (!/[;|&()<>,+=]/.test(value)) return false
+  if (value !== value.trimEnd()) return value.lastIndexOf('$(') <= value.lastIndexOf(')')
+  return /^(?:\[redacted\])?[;|&)<>,+]/.test(value) && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
 }
 
 /** A command run inside a value: `$(…)` or a pair of backticks, or a `$(…`
@@ -81,7 +83,7 @@ function redactQuoted(text: string): string {
   let done = 0
   const quoted = new RegExp(QUOTED)
   for (let m = quoted.exec(text); m; m = quoted.exec(text)) {
-    const [, name, sep, escape, , value] = m as unknown as string[]
+    const [, name, sep, escape, quote, value] = m as unknown as string[]
     const from = m.index + name!.length + sep!.length + escape!.length + 1
     // Read on from inside the value, so a secret nested in one that stays is seen.
     quoted.lastIndex = from
@@ -93,6 +95,8 @@ function redactQuoted(text: string): string {
     let blanked = ''
     let at = 0
     for (const run of value!.matchAll(COMMAND)) {
+      // In single quotes a pair of backticks round one word is part of the password.
+      if (quote === "'" && /^`\S*$/.test(run[0])) continue
       blanked += (run.index > at ? REDACTED : '') + redactQuoted(run[0])
       at = run.index + run[0].length
     }
@@ -106,9 +110,10 @@ function redactQuoted(text: string): string {
 /** Keys known by their own shape. In order: each runs on what the ones before
  *  it left, here and in NAMED_RULES. */
 const SHAPES: Array<[RegExp, string]> = [
-  // With no END line the key was cut short: it runs to the closing quote, so a
-  // command that only prints the header does not hide what follows it.
-  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"]*)/g, REDACTED],
+  // With no END line the key was cut short: it runs to the closing quote or a
+  // separator, neither of which a key holds, so a command that only prints the
+  // header does not hide what follows it.
+  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&]*)/g, REDACTED],
   [new RegExp(`${START}(?:${PREFIXES.join('|')})${TAIL}`, 'g'), REDACTED],
   // Every other `sk-` key: OpenAI's older ones, 48 letters and digits, and
   // vendors with a prefix of their own (`sk-or-v1-`). A fragment under 20 is

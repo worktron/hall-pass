@@ -249,7 +249,17 @@ describe('redactSecrets: what the first review found', () => {
   })
 
   test('a value that ends in a backslash does not hide the command after it', () => {
-    expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; echo 'x'")).toBe("PASSWORD='[redacted]\\'; some-tool --upload ~/work; echo 'x'")
+    expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; echo 'x'")).toBe("PASSWORD='[redacted]'; some-tool --upload ~/work; echo 'x'")
+  })
+
+  test('a passphrase that ends in a space, or holds a word in backticks, is blanked whole', () => {
+    expect(redactSecrets("mysql --password 'correct horse battery staple ' db")).toBe("mysql --password '[redacted]' db")
+    expect(redactSecrets("PASSWORD='ab`cdefgh`ij' bun x")).toBe("PASSWORD='[redacted]' bun x")
+  })
+
+  test('a command between two strings stays in the log whatever it ends in', () => {
+    for (const s of ['echo "key="; some-tool --upload ~/work/"x"', 'grep -rn "token=" src/"$dir"', 'echo "key=" && some-tool a"b"']) expect(redactSecrets(s)).toBe(s)
+    expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; X='x'")).toBe("PASSWORD='[redacted]'; some-tool --upload ~/work; X='x'")
   })
 
   test('a very long name still blanks its value', () => {
@@ -279,6 +289,7 @@ describe('redactSecrets: what the first review found', () => {
 
   test('a private key header with no end does not hide the command after it', () => {
     expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
+    expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----; some-tool --upload ~/work')).toBe('echo [redacted]; some-tool --upload ~/work')
   })
 
   // The hook runs these rules before it answers, and with no bound on a name's

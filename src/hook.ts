@@ -35,31 +35,31 @@ const diag = createDiag()
 function emit(decision: HookDecision): never {
   switch (decision.decision) {
     case "allow":
-      diag(`ALLOW ${decision.reason}`)
+      diag(`ALLOW ${redactedStart(decision.reason, 500)}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: decision.reason },
       }))
       process.exit(0)
     case "feedback":
-      diag(`FEEDBACK ${decision.suggestion}`)
+      diag(`FEEDBACK ${redactedStart(decision.suggestion, 500)}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: decision.suggestion },
       }))
       process.exit(0)
     case "ask":
-      diag(`PROMPT ${decision.reason}`)
+      diag(`PROMPT ${redactedStart(decision.reason, 500)}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: decision.message },
       }))
       process.exit(0)
     case "deny":
-      diag(`DENY ${decision.reason}`)
+      diag(`DENY ${redactedStart(decision.reason, 500)}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.message },
       }))
       process.exit(0)
     case "pass":
-      diag(`PASS ${decision.reason}`)
+      diag(`PASS ${redactedStart(decision.reason, 500)}`)
       process.exit(0)
   }
 }

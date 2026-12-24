@@ -101,8 +101,8 @@ if (event === "PermissionRequest" && output === null) {
   audit.event("native-prompt", { message: `codex ${toolName}: ${reasonOf(decision)}` })
 }
 
-const summary = output === null ? "NO-OUTPUT" : JSON.stringify(output).slice(0, 160)
-diag(`${event} ${decision.decision.toUpperCase()} ${reasonOf(decision)} -> ${summary}`)
+const summary = output === null ? "NO-OUTPUT" : redactedStart(JSON.stringify(output), 160)
+diag(`${event} ${decision.decision.toUpperCase()} ${redactedStart(reasonOf(decision), 500)} -> ${summary}`)
 
 if (output !== null) process.stdout.write(JSON.stringify(output))
 process.exit(0)
