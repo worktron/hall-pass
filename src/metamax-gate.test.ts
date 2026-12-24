@@ -46,6 +46,7 @@ const writes: Record<string, string[]> = {
     "curl {-XPUT,-dx,localhost:6201/api/x/../settings/gate}",
     `curl -X{PUT,PUT} ${GATE}`,
     `curl {-o,{x,-XPUT,${GATE}}}`,
+    `curl -X PUT ${GATE} -H {,-XGET}`,
     `args=({-XPUT,${GATE}}); curl "\${args[@]}"`,
     `api() { curl "$@"; }; api {-XPUT,${GATE}}`,
     `for o in {-s,-XPUT}; do curl $o ${GATE}; done`,
@@ -80,6 +81,8 @@ const writes: Record<string, string[]> = {
     `M=PUT; curl -X $M ${GATE}`,
     'B=localhost:6201/api/settings/; curl -X PUT "${B}gate"',
     'B=localhost:6201/api/settings/; curl -X PUT "${B}"{agent,gate}',
+    "B=localhost:6201/api/settings/; curl -X PUT $B''gate",
+    `O='--request PUT'; cu"r"l $O ${GATE}`,
     'B=localhost:6201/api/; U=${B}settings/gate; curl -X PUT $U',
     'B=localhost:6201/api/settings/; bash -c "curl -X PUT ${B}gate"',
     `C="curl -s -X PUT"; $C ${GATE}`,
@@ -245,9 +248,17 @@ describe("a line that may write it, in a part nobody can read, is a judgment cal
   }
 })
 
-test("an address made to be slow to read is still answered at once", async () => {
+test("a control character on the line cannot break the check", async () => {
+  expect(await judge(`echo \x079\x07{a,b}; curl -X P\x04UT ${GATE}; curl -X PUT ${GATE}`)).toEqual(REFUSED as HookDecision)
+})
+
+test("a line made to be slow to read is still answered at once", async () => {
   const many = "{a,b}".repeat(400)
   expect((await judge(`curl -X PUT localhost:6201/api/settings/${many}`)).decision).toBe("pass")
   expect((await judge(`curl -X PUT localhost:6201/${"$A/$B".repeat(2000)}`)).decision).toBe("allow")
+  const list = `{${Array.from({ length: 32 }, (_, i) => i).join(",")}}`
+  let nested = "x"
+  for (let i = 0; i < 8; i++) nested = `${list}$(echo ${nested})`
+  expect((await judge(`echo ${nested}`)).decision).toBe("allow")
   expect((await judge(`curl -s ${"-H a:b ".repeat(4000)} ${GATE}`)).decision).toBe("allow")
 })

@@ -60,7 +60,7 @@ const UNREADABLE = /\x01|\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\
 const MAX_DEPTH = 8
 /** Stands in the tree for a word that is there and empty ("-x ''"), which the parser would drop. */
 const EMPTY = "\x02"
-/** Stands in the tree between a variable and the text it runs into: "${B}gate" would render as a variable named Bgate. */
+/** Stands in the tree after every variable: "${B}gate" would render as a variable named Bgate. */
 const END = "\x04"
 const UNREAD_BEFORE_END = new RegExp(`(?:${UNREADABLE.source})${END}`, "g")
 
@@ -105,11 +105,15 @@ type Node = Record<string, unknown>
  * text the parser renders cannot say: a brace group outside quotes is as many
  * words as it has choices ({-XPUT,address}), an empty word stays as EMPTY
  * (dropped, it would move every word after it: in `curl -x '' <address>` the
- * address would read as -x's value), and END keeps a variable apart from the
- * text after it. variants() takes both marks out again.
+ * address would read as -x's value), and END closes each variable's name.
+ * variants() takes both marks out again.
  */
 function shellWords(tree: unknown): unknown {
   const ast = structuredClone(tree)
+  walk(ast, (n) => {
+    // The characters used as marks, typed on the line, would be taken for them.
+    if (typeof n.Value === "string") n.Value = n.Value.replace(/[\x01-\x07]/g, "")
+  })
   walk(ast, (n) => {
     if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
       n.Args = (n.Args as Node[]).flatMap(braceWords).map((word) => (extractWordValue(word) === null ? { Parts: [{ Type: "SglQuoted", Value: EMPTY }] } : word))
@@ -120,9 +124,7 @@ function shellWords(tree: unknown): unknown {
   })
   walk(ast, (n) => {
     if (!Array.isArray(n.Parts)) return
-    n.Parts = (n.Parts as Node[]).flatMap((part, i, parts) =>
-      // "${B}"gate too: the quotes are gone once the word is text.
-      (part.Type === "ParamExp" || part.Type === "DblQuoted") && /^\w/.test(extractWordValue({ Parts: parts.slice(i + 1, i + 2) }) ?? "") ? [part, { Type: "Lit", Value: END }] : [part])
+    n.Parts = (n.Parts as Node[]).flatMap((part) => (part.Type === "ParamExp" ? [part, { Type: "Lit", Value: END }] : [part]))
   })
   return ast
 }
@@ -135,7 +137,17 @@ function braceWords(word: Node): Node[] {
   function keep(part: Node): string { return `\x07${whole.push(part) - 1}\x07` }
   const words = braces(text, false)
   if (words.length === 1 && words[0] === text) return [word]
-  return words.map((w) => ({ Parts: w.split(/\x07(\d+)\x07/).flatMap((s, i) => (i % 2 ? [whole[Number(s)]!] : s ? [{ Type: "Lit", Value: s }] : [])) }))
+  // An empty choice, {,x}, is no word at all.
+  return words.filter((w) => w !== "").map((w, copy) => ({
+    Parts: w.split(/\x07(\d+)\x07/).flatMap((s, i) => (i % 2 ? [copy === 0 ? whole[Number(s)]! : hollow(whole[Number(s)]!)] : s ? [{ Type: "Lit", Value: s }] : [])),
+  }))
+}
+
+/** A part that renders the same without the commands inside it: the first copy of a word keeps those, so they are read once. */
+function hollow(part: Node): Node {
+  if (part.Type === "DblQuoted") return { ...part, Parts: ((part.Parts as Node[] | undefined) ?? []).map(hollow) }
+  if (part.Type === "Lit" || part.Type === "SglQuoted") return part
+  return { Type: part.Type, ...(part.Param !== undefined && { Param: part.Param }) }
 }
 
 /** The lists a word can stand for: an array's elements ($args), and the arguments a function on the line is called with ($1, $@). */
@@ -206,7 +218,7 @@ const unmarked = (word: string): string => word.replace(UNREAD_BEFORE_END, ANY).
 
 /** The words one word can become. */
 function fill(word: string, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
-  const list = lists.get(word.match(/^\$(\w+|[@*])$/)?.[1] ?? "")
+  const list = lists.get(word.match(/^\$(\w+|[@*])\x04?$/)?.[1] ?? "")
   if (list) return list.flatMap((words) => combine(words.map((w) => substitute(w, values).map((v) => [v])))).slice(0, MAX_VARIANTS)
   return substitute(word, values).flatMap((value) => {
     let filled = [value]
