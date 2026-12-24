@@ -790,8 +790,8 @@ const RULES: Rule[] = [
   },
   {
     title: "a variable called ENV is a deployment target unless it holds a file",
-    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls", "ENV=x sh -ic ls", "env ENV=x sh -ic ls", "export ENV=x; bash --posix -i -c ls", "bash -c 'ENV=x sh -ic ls'"],
-    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls", "ENV=staging sh -c ls"],
+    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls", "ENV=x sh -ic ls", "env ENV=x sh -ic ls", "export ENV=x; bash --posix -i -c ls", "bash -c 'ENV=x sh -ic ls'", "ENV=x bash -c 'sh -ic ls'", "export ENV=x; eval 's\"\"h -ic ls'"],
+    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls", "ENV=staging sh -c ls", "NODE_ENV=test bash -ic ls", "ENV=staging bash -c ls && sed -i.bak s/a/b/ a"],
   },
   {
     title: "a public registry is written",

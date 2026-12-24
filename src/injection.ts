@@ -22,16 +22,12 @@ export function injectsCode(name: string, value: string): boolean {
   return PROGRAMS.test(name) && !isHarmlessProgram(value)
 }
 
-const SHELL = /^(?:.*\/)?(?:sh|bash|zsh|dash|ksh)$/
-
 /**
- * Whether a script sets ENV, to any file name, and starts an interactive
- * shell, which runs that file first: `ENV=x sh -ic ls`, through a wrapper too.
+ * Whether a line names ENV and starts an interactive shell, which first runs
+ * the file ENV holds: `ENV=x sh -ic ls`. Read from the text without its
+ * quotes, so it finds the two in whatever script or wrapper each sits.
  */
-export function feedsInteractiveShell(commands: Array<{ args: string[] }>, assigns: Array<{ name: string; value: string }>): boolean {
-  const set = assigns.some(({ name, value }) => name === "ENV" && value !== "") || commands.some(({ args }) => args.some((a) => /^ENV=./.test(a)))
-  return set && commands.some(({ args }) => {
-    const shell = args.findIndex((a) => SHELL.test(a))
-    return shell >= 0 && args.slice(shell + 1).some((a) => /^-[a-zA-Z]*i/.test(a))
-  })
+export function feedsInteractiveShell(line: string): boolean {
+  const text = line.replace(/["'\\]/g, "")
+  return /\bENV\b/.test(text) && /(?:^|[\s/;|&(`])(?:sh|bash|zsh|dash|ksh)\s(?:[^;|&]*\s)?-[a-zA-Z]*i/.test(text)
 }

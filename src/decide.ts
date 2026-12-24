@@ -341,7 +341,7 @@ export async function decide(
     }
   }
 
-  if (feedsInteractiveShell(commandInfos, assigns)) {
+  if (feedsInteractiveShell(command)) {
     audit.log({ tool: "Bash", input: command, decision: "prompt", reason: "dangerous env: ENV", layer: "evaluate" })
     return hardStop("dangerous env: ENV", `Sets "ENV", a file an interactive shell runs first`)
   }
