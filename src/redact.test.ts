@@ -191,6 +191,7 @@ test('a command sent as a list of words is read as text, not an error', () => {
 test('a log line cut short keeps no start of a key', () => {
   const lead = 'curl https://api.example.com/v1/items --api-key '
   expect(redactedStart(`${lead}${run(ALNUM, 32)}`, lead.length + 10)).toBe(`${lead}[redacted]`)
+  expect(redactedStart(`PASSWORD="alpha ${'secret '.repeat(1_000)}"; ls`, 200)).toBe('PASSWORD="[redacted]"; ls')
 })
 
 describe('redactSecrets: what the first review found', () => {
@@ -262,6 +263,7 @@ describe('redactSecrets: what the first review found', () => {
       expect(redactSecrets(`DB_PASSWORD='${s}' bun x`)).toBe("DB_PASSWORD='[redacted]' bun x")
       if (s.length >= 16) expect(redactSecrets(`mysql --password '${s}' db`)).toBe("mysql --password '[redacted]' db")
     }
+    expect(redactSecrets(`curl -d '{"password": " correct horse battery "}' x`)).toBe(`curl -d '{"password": "[redacted]"}' x`)
     expect(redactSecrets("PASSWORD='ab`cdefgh`ij' bun x")).toBe("PASSWORD='[redacted]' bun x")
   })
 
@@ -303,8 +305,6 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----; some-tool --upload ~/work')).toBe('echo [redacted]; some-tool --upload ~/work')
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----\nsome-tool --upload ~/work')).toBe('echo [redacted]\nsome-tool --upload ~/work')
-    // Arguments between two strings stay too.
-    expect(redactSecrets('grep -rn "token=" src --include "*.ts"')).toBe('grep -rn "token=" src --include "*.ts"')
     // A cut-off key still goes whole, its headers, indents and line endings included.
     for (const eol of ['\n', '\r\n', '\n    ']) expect(redactSecrets(['-----BEGIN RSA PRIVATE KEY-----', run(B64, 64), run(B64, 64)].join(eol))).toBe(REDACTED)
     expect(redactSecrets(`-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${run(B64, 64)}\n${run(B64, 64)}`)).toBe(REDACTED)

@@ -67,11 +67,11 @@ const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${R
  *  leads up to the next string: it ends in a space, or opens and ends on
  *  punctuation. A passphrase of words does none of these, and one cut short by a
  *  quote inside `$(…` ends where the command does. */
-function betweenStrings(value: string, next: string): boolean {
+function betweenStrings(value: string): boolean {
   const after = value.replace(/^\[redacted\]/, '')
   if (/^[;|&)<>,+]{1,2}\s/.test(after)) return /\s$/.test(after) || /[;|&()<>,+=$/-]/.test(after.slice(2))
-  // Words alone, a space at each end: arguments when a string opens right after.
-  if (/^\s/.test(after)) return /[;|&()<>,+=$/]/.test(after) || (/\s$/.test(after) && /[^\s;|&)]/.test(next))
+  // Words alone may be a passphrase, so plain arguments go with it.
+  if (/^\s/.test(after)) return /[;|&()<>,+=$/]/.test(after)
   if (!/[;|&()<>,+=]/.test(value)) return false
   if (value !== value.trimEnd()) return value.lastIndexOf('$(') <= value.lastIndexOf(')')
   return /^[;|&)<>,+]/.test(after) && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
@@ -96,7 +96,7 @@ function redactQuoted(text: string): string {
     // Anywhere but straight after `=`, only a value long enough for a key:
     // `{"key": "name"}` stays, and so does a path or an address.
     if (sep !== '=' && (value!.length < 16 || /^(?:[~./]|[a-z]+:\/\/)/.test(value!))) continue
-    if (betweenStrings(value!, text.charAt(from + value!.length + escape!.length + 1))) continue
+    if (betweenStrings(value!)) continue
     let blanked = ''
     let at = 0
     for (const run of value!.matchAll(COMMAND)) {
@@ -169,14 +169,11 @@ export function redactSecrets(text: string): string {
   return out
 }
 
-/** More of the text than a log line shows, so a key that crosses the cut is
- *  seen whole, and little enough that a huge command costs nothing here. */
-const LOOKAHEAD_CHARS = 4_000
-
 /** The first `max` characters for a log line, blanked before the cut: a key
- *  cut short can be too short for a rule to know it. A hook's input is whatever
+ *  cut short can be too short for a rule to know it, and a password that lost
+ *  its closing quote is not read whole. A hook's input is whatever
  *  the agent sent (Codex can send a command as a list of words), so any value
  *  is read as text rather than failing the hook. */
 export function redactedStart(text: unknown, max: number): string {
-  return redactSecrets(String(text).slice(0, max + LOOKAHEAD_CHARS)).slice(0, max)
+  return redactSecrets(String(text)).slice(0, max)
 }
