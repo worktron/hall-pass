@@ -490,7 +490,9 @@ function evaluateWithValues(cmdInfo: CommandInfo, values: PossibleValues, ctx: E
 /** The words a command could have, without a wrapper in front: with each value its variables could hold, or as written. */
 function waysToRead(cmdInfo: CommandInfo, values: PossibleValues, scope: Scope): string[][] {
   const variants = commandVariants(cmdInfo, values)
-  return (variants.length > 0 ? variants : [cmdInfo]).map((c) => unwrapCommand(c, scope).args)
+  const ways = (variants.length > 0 ? variants : [cmdInfo]).map((c) => unwrapCommand(c, scope).args)
+  // A value with a space in it is one word in quotes, and several without.
+  return variants.length > 0 ? ways.flatMap((words) => (words.some((word) => /\s/.test(word)) ? [words, words.flatMap((word) => word.trim().split(/\s+/))] : [words])) : ways
 }
 
 /** The command with its variables replaced by candidate values; empty when none of its words change. */

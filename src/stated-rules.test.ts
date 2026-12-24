@@ -916,6 +916,8 @@ describe("where a command runs decides what it touches", () => {
       "git rebase origin/dev main && git push",
       "git branch -m main && git push",
       "git switch main; git push",
+      "B='--discard-changes main'; git switch $B && git push",
+      "B='main --discard-changes'; git switch $B && git push",
       "bash -c 'git switch main'; git push",
       "eval 'git switch main' && git push",
       "command git switch main && git push",
