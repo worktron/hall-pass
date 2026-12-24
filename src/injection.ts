@@ -23,11 +23,16 @@ export function injectsCode(name: string, value: string): boolean {
 }
 
 /**
- * Whether a line names ENV and starts an interactive shell, which first runs
- * the file ENV holds: `ENV=x sh -ic ls`. Read from the text without its
- * quotes, so it finds the two in whatever script or wrapper each sits.
+ * Whether a line may set ENV, the file an interactive shell runs first: it
+ * names the variable somewhere other than to read it, in quotes or not.
  */
-export function feedsInteractiveShell(line: string): boolean {
-  const text = line.replace(/["'\\]/g, "")
-  return /\bENV\b/.test(text) && /(?:^|[\s/;|&(`])(?:sh|bash|zsh|dash|ksh)\s(?:[^;|&]*\s)?-[a-zA-Z]*i/.test(text)
+export const maySetEnv = (line: string): boolean => /\bENV\b/.test(line.replace(/["'\\]/g, "").replace(/\$(?:ENV\b|\{ENV\})/g, ""))
+
+/** Whether a shell's own options, those before its script, make it interactive. */
+export function isInteractive(args: string[]): boolean {
+  for (let i = 1; i < args.length && args[i]!.startsWith("-"); i++) {
+    if (/^-[a-zA-Z]*i/.test(args[i]!)) return true
+    if (/^-[a-zA-Z]*[oO]$/.test(args[i]!)) i++   // the option's name follows
+  }
+  return false
 }

@@ -25,7 +25,7 @@ import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, PIPE
 import { INSPECTORS, named, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths, checkEveryWord, checkFilePath, checkNamedFiles, type PathDecision } from "./paths.ts"
-import { injectsCode } from "./injection.ts"
+import { injectsCode, isInteractive } from "./injection.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, landingsIn, type Scope } from "./places.ts"
 import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
@@ -88,6 +88,8 @@ export interface EvalContext {
   nested?: boolean
   /** The line sets GIT_DIR or GIT_WORK_TREE, so a git command may be about any repository. */
   gitMoved?: boolean
+  /** The line may set ENV, which names a file an interactive shell runs first. */
+  maySetEnv?: boolean
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
   within: (scope: Scope, commands?: CommandInfo[]) => EvalContext
@@ -258,6 +260,9 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     const refined = throwawayRm(cmdInfo, ctx)
     if (refined) return refined
   } else if (SCRIPT_SHELLS.has(name)) {
+    if (ctx.maySetEnv && isInteractive(cmdInfo.args)) {
+      return { decision: "prompt", reason: "dangerous env: ENV", message: `Sets "ENV", a file an interactive "${name}" runs first`, hard: true }
+    }
     const refined = repositoryScript(cmdInfo, ctx)
     if (refined) return refined
   }

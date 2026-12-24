@@ -12,7 +12,7 @@
 import { resolve } from "path"
 import { existsSync } from "fs"
 import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, hidesCommand, readAst } from "./parser.ts"
-import { feedsInteractiveShell, injectsCode } from "./injection.ts"
+import { injectsCode, maySetEnv } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
@@ -341,11 +341,6 @@ export async function decide(
     }
   }
 
-  if (feedsInteractiveShell(command)) {
-    audit.log({ tool: "Bash", input: command, decision: "prompt", reason: "dangerous env: ENV", layer: "evaluate" })
-    return hardStop("dangerous env: ENV", `Sets "ENV", a file an interactive shell runs first`)
-  }
-
   // Redirects against protected paths, as written and with each value
   // their variables could hold.
   for (const redir of redirects) {
@@ -403,6 +398,7 @@ export async function decide(
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
   ctx.gitMoved = gitMoved
   ctx.allWorked = stopsAtFailure(ast)
+  ctx.maySetEnv = maySetEnv(command)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
   const writesAny = writesUnnamed(ast, undefined, landingEvals)
