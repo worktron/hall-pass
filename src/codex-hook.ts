@@ -102,7 +102,7 @@ if (event === "PermissionRequest" && output === null) {
 }
 
 const summary = output === null ? "NO-OUTPUT" : redactedStart(JSON.stringify(output), 160)
-diag(`${event} ${decision.decision.toUpperCase()} ${redactedStart(reasonOf(decision), 500)} -> ${summary}`)
+diag(`${event} ${decision.decision.toUpperCase()} ${reasonOf(decision)} -> ${summary}`)
 
 if (output !== null) process.stdout.write(JSON.stringify(output))
 process.exit(0)

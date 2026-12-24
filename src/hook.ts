@@ -35,31 +35,31 @@ const diag = createDiag()
 function emit(decision: HookDecision): never {
   switch (decision.decision) {
     case "allow":
-      diag(`ALLOW ${redactedStart(decision.reason, 500)}`)
+      diag(`ALLOW ${decision.reason}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: decision.reason },
       }))
       process.exit(0)
     case "feedback":
-      diag(`FEEDBACK ${redactedStart(decision.suggestion, 500)}`)
+      diag(`FEEDBACK ${decision.suggestion}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: decision.suggestion },
       }))
       process.exit(0)
     case "ask":
-      diag(`PROMPT ${redactedStart(decision.reason, 500)}`)
+      diag(`PROMPT ${decision.reason}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: decision.message },
       }))
       process.exit(0)
     case "deny":
-      diag(`DENY ${redactedStart(decision.reason, 500)}`)
+      diag(`DENY ${decision.reason}`)
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: decision.message },
       }))
       process.exit(0)
     case "pass":
-      diag(`PASS ${redactedStart(decision.reason, 500)}`)
+      diag(`PASS ${decision.reason}`)
       process.exit(0)
   }
 }
@@ -111,7 +111,7 @@ try {
 }
 
 const command = (toolInput.command as string) ?? ""
-diag(`tool=${toolName} cmd=${redactedStart(command, 80)} keys=${Object.keys(toolInput).join(",")} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
+diag(`tool=${toolName} cmd=${redactedStart(command, 80)} fields=${Object.keys(toolInput).join(",")} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
 
 // -- Load config, wire up debug/audit, decide, emit --
 

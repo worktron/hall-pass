@@ -55,21 +55,25 @@ const REFERENCE = '(?!\\\\?\\$|op://)'
 
 /** A secret's name and its value in quotes, plain or escaped (`\"…\"`), read to
  *  the closing one: a space or `&` inside is part of the value, and so is an
- *  escaped quote, but never `\'`, which ends a shell string. The name is
- *  followed by `=`, a colon, JSON's quote and colon, or a space after a flag. */
-const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\[^\\n']|\\\\(?=')|[^\\n\\\\]))+)\\3\\4`, 'gi')
+ *  escaped quote. A `\'` where a word ends is not one: a backslash is itself in
+ *  a single-quoted shell string, so the string ends there. The name is followed
+ *  by `=`, a colon, JSON's quote and colon, or a space after a flag. */
+const QUOTED = new RegExp(`${NAMED}(\\\\?['"]?\\s*[:=]\\s*|\\s+)(\\\\?)(['"])${REFERENCE}((?:(?!\\3\\4)(?:\\\\(?:[^\\n']|'(?!\\s|[;|&)]|$))|\\\\(?=')|[^\\n\\\\]))+)\\3\\4`, 'gi')
 
 /** Whether a quoted value is really the text between two strings, taken for one
  *  because the first one's closing quote looks like an opening quote:
- *  `"key="; rm x; echo "done"`. It opens with a space or a separator and a
- *  space, or it holds shell punctuation and leads up to the next string: it ends
- *  in a space, or opens and ends on punctuation. A passphrase does none of
- *  these, and one cut short by a quote inside `$(…` ends where the command does. */
+ *  `"key="; rm x; echo "done"`. It opens with a space, or a separator and a
+ *  space, and holds what a command line holds, or it holds shell punctuation and
+ *  leads up to the next string: it ends in a space, or opens and ends on
+ *  punctuation. A passphrase of words does none of these, and one cut short by a
+ *  quote inside `$(…` ends where the command does. */
 function betweenStrings(value: string): boolean {
-  if (/^(?:\[redacted\])?(?:\s|[;|&)<>,+]{1,2}\s)/.test(value)) return true
+  const after = value.replace(/^\[redacted\]/, '')
+  if (/^[;|&)<>,+]{1,2}\s/.test(after)) return /\s$/.test(after) || /[;|&()<>,+=$/-]/.test(after.slice(2))
+  if (/^\s/.test(after)) return /[;|&()<>,+=$/]/.test(after)
   if (!/[;|&()<>,+=]/.test(value)) return false
   if (value !== value.trimEnd()) return value.lastIndexOf('$(') <= value.lastIndexOf(')')
-  return /^(?:\[redacted\])?[;|&)<>,+]/.test(value) && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
+  return /^[;|&)<>,+]/.test(after) && /\s/.test(value) && /[;|&(<>,+=]$/.test(value.slice(-1))
 }
 
 /** A command run inside a value: `$(…)` or a pair of backticks, or a `$(…`
@@ -111,9 +115,10 @@ function redactQuoted(text: string): string {
  *  it left, here and in NAMED_RULES. */
 const SHAPES: Array<[RegExp, string]> = [
   // With no END line the key was cut short: it runs to the closing quote or a
-  // separator, neither of which a key holds, so a command that only prints the
-  // header does not hide what follows it.
-  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&]*)/g, REDACTED],
+  // separator, neither of which a key holds, and over the next line only while
+  // that is key material, so a command that only prints the header does not
+  // hide what follows it.
+  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&\n]*(?:\n(?:[A-Za-z0-9+/=]{16,}|[A-Z][\w-]*:[^'"`;|&\n]*|)(?=\s|$|['"`;|&]))*)/g, REDACTED],
   [new RegExp(`${START}(?:${PREFIXES.join('|')})${TAIL}`, 'g'), REDACTED],
   // Every other `sk-` key: OpenAI's older ones, 48 letters and digits, and
   // vendors with a prefix of their own (`sk-or-v1-`). A fragment under 20 is

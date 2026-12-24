@@ -7,6 +7,10 @@
 // sits in the repository. Assertions compare whole strings or booleans and
 // never print a key: a failing test names the case, not the value.
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { createDiag } from './diag'
 import { REDACTED, redactSecrets, redactedStart } from './redact'
 import { detectSecret } from './secrets'
 
@@ -252,14 +256,22 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; echo 'x'")).toBe("PASSWORD='[redacted]'; some-tool --upload ~/work; echo 'x'")
   })
 
-  test('a passphrase that ends in a space, or holds a word in backticks, is blanked whole', () => {
+  test('a passphrase that opens or ends with a space, or holds a word in backticks, is blanked whole', () => {
     expect(redactSecrets("mysql --password 'correct horse battery staple ' db")).toBe("mysql --password '[redacted]' db")
+    for (const s of [' correct horse battery', '& correct horse battery', '; secret value']) {
+      expect(redactSecrets(`DB_PASSWORD='${s}' bun x`)).toBe("DB_PASSWORD='[redacted]' bun x")
+      if (s.length >= 16) expect(redactSecrets(`mysql --password '${s}' db`)).toBe("mysql --password '[redacted]' db")
+    }
     expect(redactSecrets("PASSWORD='ab`cdefgh`ij' bun x")).toBe("PASSWORD='[redacted]' bun x")
   })
 
   test('a command between two strings stays in the log whatever it ends in', () => {
     for (const s of ['echo "key="; some-tool --upload ~/work/"x"', 'grep -rn "token=" src/"$dir"', 'echo "key=" && some-tool a"b"']) expect(redactSecrets(s)).toBe(s)
     expect(redactSecrets("PASSWORD='ab\\'; some-tool --upload ~/work; X='x'")).toBe("PASSWORD='[redacted]'; some-tool --upload ~/work; X='x'")
+  })
+
+  test('an escaped quote in a script is part of the password', () => {
+    expect(redactSecrets(`python3 -c "password='it\\'s a long secret'"`)).toBe(`python3 -c "password='[redacted]'"`)
   })
 
   test('a very long name still blanks its value', () => {
@@ -290,6 +302,9 @@ describe('redactSecrets: what the first review found', () => {
   test('a private key header with no end does not hide the command after it', () => {
     expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----; some-tool --upload ~/work')).toBe('echo [redacted]; some-tool --upload ~/work')
+    expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----\nsome-tool --upload ~/work')).toBe('echo [redacted]\nsome-tool --upload ~/work')
+    // A cut-off key still goes whole, its headers included.
+    expect(redactSecrets(`-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${run(B64, 64)}\n${run(B64, 64)}`)).toBe(REDACTED)
   })
 
   // The hook runs these rules before it answers, and with no bound on a name's
@@ -302,4 +317,19 @@ describe('redactSecrets: what the first review found', () => {
       expect(out.endsWith(' ls')).toBe(true)
     }
   })
+})
+
+test('the troubleshooting log writes a secret in any line as [redacted], and keeps the other fields', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hall-pass-diag-'))
+  try {
+    const path = join(dir, 'diag.log')
+    const diag = createDiag('[codex]', path)
+    diag(`PROMPT A URL's host cannot be read (https://$HOST/v1?api_key=${run(ALNUM, 32)})`)
+    diag('tool=Bash cmd=ls fields=command,description mode=auto id=call_1')
+    const lines = readFileSync(path, 'utf8').trimEnd().split('\n')
+    expect(lines[0]).toEndWith("[codex] PROMPT A URL's host cannot be read (https://$HOST/v1?api_key=[redacted])")
+    expect(lines[1]).toEndWith('tool=Bash cmd=ls fields=command,description mode=auto id=call_1')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
