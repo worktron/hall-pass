@@ -108,9 +108,11 @@ const SHORT_OPTS: Record<string, { boolean: string; value: string; sql: string }
  *   sqlite3 db.sqlite "SELECT ..."  (positional after db path)
  *
  * Args come from the shfmt parser, so quotes are already stripped.
- * Returns null if no inline SQL found (e.g., interactive session).
+ * Returns null if no inline SQL found (e.g., interactive session), and
+ * undefined when an option runs or writes something else, or is not known:
+ * then nothing about the command says it only reads.
  */
-export function extractSqlFromArgs(clientName: string, args: string[]): string | null {
+export function extractSqlFromArgs(clientName: string, args: string[]): string | null | undefined {
   const flags = SQL_FLAGS[clientName]
 
   // sqlite3: SQL is a positional arg (the one after the database path)
@@ -120,7 +122,8 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
     const positional: string[] = []
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
-      if (arg === "-cmd" || arg === "-separator" || arg === "-newline") {
+      if (arg === "-cmd" || arg === "-init") return undefined
+      if (arg === "-separator" || arg === "-newline") {
         i++ // skip value
       } else if (arg.startsWith("-")) {
         continue // skip boolean flags
@@ -129,7 +132,7 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
       }
     }
     // First positional = db file, second = SQL
-    return positional.length >= 2 ? positional[1]! : null
+    return positional.length >= 2 ? positional.slice(1).join(";\n") : null
   }
 
   // psql/mysql: look for -c/-e/--command/--execute followed by SQL.
@@ -142,6 +145,10 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
     const collected: string[] = []
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
+      if (FILE_OPTION[clientName]?.test(arg)) return undefined
+      // An option may be cut short: `--comm` is `--command`.
+      const long = arg.split("=")[0]!
+      if (long.length > 2 && !flags.has(long) && [...flags].some((f) => f.startsWith(long))) return undefined
       // Handle --flag=value form
       const eqFlag = [...flags].find((f) => arg.startsWith(f + "="))
       if (eqFlag) {
@@ -182,7 +189,7 @@ export function extractSqlFromArgs(clientName: string, args: string[]): string |
             break
           }
           if (!short.boolean.includes(ch)) {
-            return null // unknown letter — don't guess, force a prompt
+            return undefined // unknown letter — don't guess, force a prompt
           }
         }
       }
@@ -213,6 +220,66 @@ export function extractSqlFromPsql(command: string): string | null {
   return null
 }
 
+/** Options that run a file or a program, or write a file, beside the SQL on the line; long ones however short they are cut. */
+const FILE_OPTION: Record<string, RegExp> = {
+  psql: /^(?:-[aAbeEHlnqStwWxXz01]*[foL]|--(?:fil|o|lo))/,
+  // `-Ne` and `-e<query>` hold SQL this file does not read out. The letters
+  // left out take a value, which an `e` after them belongs to (`-ume`).
+  mysql: /^(?:--(?:te|ini|pag)|-(?!e$)[^-DhPpSu#e]*e)/,
+}
+
+/**
+ * What may stand before a bracket in a query that only reads: SQL's own words
+ * and types, and functions that compute from their arguments. Any other
+ * function may write, run a program or read a file (`writefile`,
+ * `pg_terminate_backend`, one the database's owner wrote), and the text of the
+ * query cannot say, so it is a judgment call.
+ */
+const READS = new Set([
+  // Keywords
+  "select", "from", "where", "and", "or", "not", "in", "as", "on", "by", "with", "recursive", "materialized", "distinct",
+  "over", "partition", "filter", "within", "group", "order", "having", "limit", "offset", "using", "values", "union", "intersect", "except",
+  "all", "any", "some", "exists", "case", "when", "then", "else", "end", "between", "like", "ilike", "is", "interval", "array", "row",
+  "join", "lateral", "explain", "analyze", "verbose", "buffers", "costs", "cast",
+  // Types
+  "numeric", "decimal", "varchar", "bigint", "integer", "int", "real", "text", "timestamp", "timestamptz", "vector", "bit",
+  // Aggregates and windows
+  "count", "sum", "avg", "min", "max", "total", "median", "mode", "corr", "every", "string_agg", "group_concat", "xmlagg",
+  "rank", "dense_rank", "row_number", "ntile", "lag", "lead", "first_value", "last_value", "nth_value", "percent_rank", "cume_dist",
+  // Values
+  "coalesce", "nullif", "greatest", "least", "ifnull", "iif", "if", "abs", "round", "ceil", "ceiling", "floor", "trunc", "mod", "power",
+  "sqrt", "ln", "log", "exp", "sign", "random", "width_bucket", "unnest", "cardinality", "generate_series", "typeof", "pg_typeof",
+  // Text
+  "length", "char_length", "octet_length", "bit_length", "lower", "upper", "initcap", "trim", "ltrim", "rtrim", "btrim", "substr", "substring",
+  "left", "right", "replace", "translate", "reverse", "repeat", "lpad", "rpad", "split_part", "strpos", "instr", "position", "concat",
+  "concat_ws", "format", "quote", "hex", "unhex", "encode", "decode", "md5", "printf", "char", "chr", "ascii", "unicode", "starts_with", "glob",
+  "row_to_json", "plainto_tsquery", "websearch_to_tsquery", "similarity", "word_similarity", "setweight",
+  // Dates
+  "now", "date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff", "age", "extract", "timezone",
+  "clock_timestamp", "statement_timestamp",
+  // About the database
+  "version", "obj_description", "col_description", "shobj_description", "txid_current", "gen_random_uuid", "changes", "total_changes",
+  "last_insert_rowid", "sqlite_version", "likely", "unlikely", "likelihood",
+])
+
+/** Families of such functions. */
+const READS_FAMILY = new RegExp(`^(?:${[
+  "stddev\\w*", "var\\w*", "percentile_\\w+", "array_\\w+", "bool_\\w+", "bit_\\w+", "jsonb?_\\w+", "json", "sha\\d+", "regexp_\\w+", "quote_\\w+",
+  "date_\\w+", "to_\\w+", "make_\\w+", "justify_\\w+", "current_\\w+", "inet_\\w+", "has_\\w+_privilege", "tsvector\\w*", "ts_(?!stat)\\w+", "vec_\\w+", "st_\\w+", "uuid_\\w+",
+  "pragma_\\w+",
+  "pg_(?:size_pretty|\\w+_size|get_\\w+|table_is_visible|stat_(?!\\w*reset)\\w+|postmaster_start_time|backend_pid|encoding_to_char|is_in_recovery|last_\\w+|blocking_pids|conf_load_time|relation_filenode|input_is_valid)",
+].join("|")})$`)
+
+/** Whether every function a query calls only reads. Names in quotes and after a comment count too. */
+function callsOnlyReaders(sql: string): boolean {
+  const code = sql.replace(/'(?:[^']|'')*'/g, "''").replace(/--.*$|\/\*[\s\S]*?\*\//gm, " ")
+  for (const [, quoted, plain] of code.matchAll(/(?:["`[]([^"`\]]+)["`\]]|([a-z_][\w$]*))\s*\(/gi)) {
+    const name = (quoted ?? plain)!.toLowerCase()
+    if (!READS.has(name) && !READS_FAMILY.test(name)) return false
+  }
+  return true
+}
+
 /**
  * Check a chunk that is plain SQL — no meta-commands mixed in.
  */
@@ -221,6 +288,7 @@ function isPlainSqlReadOnly(sql: string): boolean {
   if (/^pragma\s/i.test(sql)) {
     return isSqlitePragmaReadOnly(sql)
   }
+  if (!callsOnlyReaders(sql)) return false
 
   try {
     const statements = parse(sql)

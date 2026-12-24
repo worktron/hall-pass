@@ -27,6 +27,8 @@
  *             PermissionRequest: nothing — the native prompt stands.
  *   deny      PreToolUse: deny.  PermissionRequest: deny. Whatever the config says.
  *   pass      nothing on either event.
+ *   A nudge on a command something else has to approve (`advice`) goes with
+ *   a soft ask or a pass on PreToolUse, as additionalContext.
  *
  * Hard stops are the class Claude Code would never auto-approve either:
  * protected paths, hardcoded secrets, code injection (curl | bash, LD_PRELOAD),
@@ -56,8 +58,9 @@ export function codexOutput(event: CodexEvent, decision: HookDecision, config: H
   if (event === "PreToolUse") {
     switch (decision.decision) {
       case "allow":
-      case "pass":
         return null
+      case "pass":
+        return decision.advice ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: decision.advice } } : null
       case "feedback":
         return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: decision.suggestion } }
       case "deny":
@@ -71,7 +74,10 @@ export function codexOutput(event: CodexEvent, decision: HookDecision, config: H
             },
           }
         }
-        return { systemMessage: `hall-pass: ${decision.message}` }
+        return {
+          systemMessage: `hall-pass: ${decision.message}`,
+          ...(decision.advice && { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: decision.advice } }),
+        }
     }
   }
 

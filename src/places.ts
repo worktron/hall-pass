@@ -23,7 +23,7 @@
 
 import { basename, dirname, isAbsolute, join, resolve } from "path"
 import { realpathSync } from "fs"
-import { BINARY, extractWordValue, type CommandInfo } from "./parser.ts"
+import { BINARY, extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { scanWriters, writesUnnamed } from "./vars.ts"
@@ -106,6 +106,8 @@ export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, 
 function placesOf(start: string[] | null, ast: unknown, commands: CommandInfo[]): string[] | null {
   const targets: string[] = []
   for (const cmd of commands) {
+    // An eval that names cd may move the line anywhere.
+    if (cmd.name === "eval" && !cmd.landingEval && cmd.args.some((a) => /\b(?:cd|pushd|popd)\b/.test(a))) return null
     const target = dirChange(cmd)
     if (target === undefined) continue
     if (target === null) return null
@@ -157,28 +159,76 @@ function dirChange(raw: CommandInfo): string | null | undefined {
 }
 
 /**
- * True when the whole script is one `cd /dir && …` chain: a single statement
- * whose left spine is `&&` all the way down to a plain `cd` or `pushd`, with
- * nothing negated or backgrounded on the way. Nothing in it runs unless the
- * cd succeeded. The caller has already checked the cd's target.
+ * True when the whole script is one `cd /dir && …` chain, with nothing but
+ * plain assignments (`S=/dir; cd $S && …`) before it: `&&` all the way from a
+ * plain `cd` or `pushd`, with nothing negated or backgrounded on the way.
+ * Nothing in it runs unless the cd succeeded. The caller has already checked
+ * the cd's target.
  */
 function leadsWithCd(ast: unknown): boolean {
   const stmts = (ast as Node | null)?.Stmts
-  if (!Array.isArray(stmts) || stmts.length !== 1) return false
-  let stmt = stmts[0] as Node
+  if (!Array.isArray(stmts)) return false
+  const chain = andChain(stmts as Node[])
+  const at = chain?.findIndex((s) => !isAssignment(s)) ?? -1
+  if (!chain || at < 0) return false
+  const cmd = chain[at]!.Cmd as Node | undefined
+  // `! cd` goes on when the cd failed, and a `$(…)` before the cd or in it runs where the line started.
+  if (cmd?.Type !== "CallExpr" || !isPlain(chain[at]!) || substitutions([...stmts.slice(0, -1), ...chain.slice(0, at + 1)]).length > 0) return false
+  const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
+  return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
+}
+
+const isPlain = (stmt: Node): boolean => !stmt.Negated && !stmt.Background && !stmt.Coprocess
+
+/** The commands that run inside these words: each `$(…)` and `<(…)`. */
+function substitutions(node: unknown): Node[] {
+  if (!node || typeof node !== "object") return []
+  const type = (node as Node).Type
+  return type === "CmdSubst" || type === "ProcSubst" ? [node as Node] : Object.values(node).flatMap(substitutions)
+}
+
+/** The statements of a script that is one `a && b && c`, after plain assignments; null for any other. */
+function andChain(stmts: Node[]): Node[] | null {
+  const last = stmts.findIndex((stmt) => !isAssignment(stmt))
+  if (last < 0 || last !== stmts.length - 1) return null
+  let stmt = stmts[last]!
+  const chain: Node[] = []
   for (;;) {
-    if (stmt.Negated || stmt.Background || stmt.Coprocess) return false
+    if (!isPlain(stmt)) return null
     const cmd = stmt.Cmd as Node | undefined
-    if (!cmd) return false
-    if (cmd.Type === "BinaryCmd") {
-      if (cmd.Op !== BINARY.and) return false
-      stmt = cmd.X as Node
-      continue
-    }
-    if (cmd.Type !== "CallExpr") return false
-    const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
-    return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
+    if (cmd?.Type !== "BinaryCmd" || cmd.Op === BINARY.pipe || cmd.Op === BINARY.pipeAll) return [stmt, ...chain]
+    if (cmd.Op !== BINARY.and) return null
+    chain.unshift(cmd.Y as Node)
+    stmt = cmd.X as Node
   }
+}
+
+/** True when each command of the script runs only once every one before it has worked. */
+export function stopsAtFailure(ast: unknown): boolean {
+  const stmts = (ast as Node | null)?.Stmts
+  const chain = Array.isArray(stmts) ? andChain(stmts as Node[]) : null
+  if (!chain) return false
+  // The last may be a pipe (`git push | tail`). What git is piped into, and
+  // what runs inside a word, may fail unseen, so it only prints and reads.
+  const [first, ...piped] = pipeline(chain.at(-1)!)
+  return [...chain.slice(0, -1), first!].every((s) => isPlain(s) && (s.Cmd as Node | undefined)?.Type === "CallExpr") &&
+    [...piped, ...substitutions(stmts)].every((node) => extractCommandInfos(node).every((c) => c.path === undefined && PRINTS.has(c.name)))
+}
+
+/** Commands that change nothing about where a line stands. */
+const PRINTS = new Set(["cat", "echo", "printf", "date", "pwd", "head", "tail", "grep", "wc", "cut", "tr", "sort", "uniq", "basename", "dirname", "mktemp", "tee"])
+
+function pipeline(stmt: Node): Node[] {
+  const cmd = stmt.Cmd as Node | undefined
+  return cmd?.Type === "BinaryCmd" && cmd.Op !== BINARY.and && cmd.Op !== BINARY.or ? [...pipeline(cmd.X as Node), ...pipeline(cmd.Y as Node)] : [stmt]
+}
+
+/** A statement that only sets variables. Not HOME, which `cd ~/x` reads. */
+function isAssignment(stmt: Node): boolean {
+  const cmd = stmt.Cmd as Node | undefined
+  if (cmd?.Type !== "CallExpr" || (cmd.Args as unknown[] | undefined)?.length || stmt.Negated || stmt.Background || stmt.Coprocess) return false
+  const assigns = (cmd.Assigns as Array<{ Name?: { Value?: string } }> | undefined) ?? []
+  return assigns.length > 0 && assigns.every((a) => a.Name?.Value !== "HOME")
 }
 
 /**

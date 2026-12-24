@@ -175,8 +175,7 @@ describe("pipelines", () => {
   })
 
   test("a nudge does not outrank a prompt on another command (Manual mode)", async () => {
-    // python3 -c earns a "use jq" nudge (an allow); the rm after it must still prompt.
-    const { d } = await run("python3 -c 'import json' && rm -rf build", "default")
+    const { d } = await run("python3 a.py | head -1 && rm -rf build", "default")
     expect(d.decision).toBe("ask")
     if (d.decision === "ask") expect(d.reason).toBe("dangerous: rm")
   })
@@ -186,9 +185,9 @@ describe("pipelines", () => {
     expect(d.decision).toBe("pass")
   })
 
-  test("a nudge alone is still a nudge", async () => {
+  test("inline code goes to the classifier, and the agent still gets the nudge", async () => {
     const { d } = await run("python3 -c 'import json; print(1)'", "auto")
-    expect(d.decision).toBe("feedback")
+    expect(d).toMatchObject({ decision: "pass", advice: expect.stringContaining("jq") })
   })
 
   test("all-safe pipelines still allow in auto mode", async () => {

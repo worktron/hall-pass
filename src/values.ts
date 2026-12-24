@@ -24,7 +24,7 @@ import { LANDING_EVAL_WRITES } from "./metamax-scripts.ts"
 export type PossibleValues = Map<string, string[]>
 
 /** Combinations substitute() returns at most, per word or per command. */
-export const MAX_VARIANTS = 32
+export const MAX_VARIANTS = 512
 
 /** How deep a value that mentions another variable is expanded. */
 const MAX_DEPTH = 4
@@ -35,9 +35,7 @@ const NAME_TOKEN = /\$([A-Za-z_][A-Za-z0-9_]*)/g
 const UNKNOWN = "\0unknown"
 
 /** Parameter-expansion operators whose word is a value the expansion can produce. */
-const VALUE_OPS: ReadonlySet<number> = new Set([
-  PARAM_OP.alt, PARAM_OP.colAlt, PARAM_OP.def, PARAM_OP.colDef, PARAM_OP.assign, PARAM_OP.colAssign,
-])
+const VALUE_OPS: ReadonlySet<unknown> = new Set(Object.values(PARAM_OP))
 
 /** Builtins whose operands name variables they write. */
 const VAR_WRITERS = new Set(["read", "mapfile", "readarray", "getopts"])
@@ -85,7 +83,7 @@ export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: stri
     if (n.Type === "ParamExp") {
       const pname = (n.Param as Record<string, unknown> | undefined)?.Value as string | undefined
       const exp = n.Exp as Record<string, unknown> | undefined
-      if (exp && VALUE_OPS.has(exp.Op as number) && exp.Word) {
+      if (exp && VALUE_OPS.has(exp.Op) && exp.Word) {
         add(pname, extractWordValue(exp.Word as Record<string, unknown>) ?? "")
       } else if (exp || n.Repl || n.Slice || n.Index || n.Length || n.Excl || n.Width) {
         // The rendered `$X` is not X's value here: ${X%.bak}, ${#X}, ${!X}…
@@ -115,7 +113,8 @@ export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: stri
       const expanded = v === UNKNOWN ? [`$${name}`] : expand(v, raw, MAX_DEPTH, new Set([name]))
       for (const e of expanded) if (!out.includes(e)) out.push(e)
     }
-    resolved.set(name, out.slice(0, MAX_VARIANTS))
+    // A list cut short still says it had more: the placeholder is "unknown".
+    resolved.set(name, out.length > MAX_VARIANTS ? [...out.slice(0, MAX_VARIANTS), `$${name}`] : out)
   }
   return resolved
 }
@@ -155,6 +154,7 @@ function expand(value: string, raw: Map<string, string[]>, depth: number, seen: 
 function expandWith(word: string, lookup: (name: string) => string[] | undefined): string[] {
   if (!word.includes("$")) return [word]
   let results = [""]
+  let cut = false
   let last = 0
   for (const m of word.matchAll(NAME_TOKEN)) {
     const literal = word.slice(last, m.index)
@@ -163,14 +163,15 @@ function expandWith(word: string, lookup: (name: string) => string[] | undefined
     const next: string[] = []
     for (const r of results) {
       for (const o of options) {
-        if (next.length >= MAX_VARIANTS) break
+        if (next.length >= MAX_VARIANTS) { cut = true; break }
         next.push(r + literal + o)
       }
     }
     results = next
   }
   const tail = word.slice(last)
-  return [...new Set(results.map((r) => r + tail))]
+  const words = [...new Set(results.map((r) => r + tail))]
+  return cut ? [...words, word] : words
 }
 
 function walk(node: unknown, visit: (n: Record<string, unknown>) => void): void {

@@ -278,9 +278,9 @@ describe("codex-hook.ts smoke", () => {
     const ok = await spawnCodexHook("PermissionRequest", "Bash", { command: "git status" }, { tool_use_id: "call_pr_1" })
     expect(JSON.parse(ok.stdout).hookSpecificOutput.decision).toEqual({ behavior: "allow" })
 
-    const rm = await spawnCodexHook("PermissionRequest", "Bash", { command: "rm -rf build" }, { tool_use_id: "call_pr_2" })
-    expect(rm.exitCode).toBe(0)
-    expect(rm.stdout).toBe("")
+    const sudo = await spawnCodexHook("PermissionRequest", "Bash", { command: "sudo ls" }, { tool_use_id: "call_pr_2" })
+    expect(sudo.exitCode).toBe(0)
+    expect(sudo.stdout).toBe("")
     const entries = auditEntries()
     expect(entries.find((e) => e.event === "native-prompt" && e.tool_use_id === "call_pr_2")).toBeDefined()
     // PermissionRequest never writes a second decision entry for the same call

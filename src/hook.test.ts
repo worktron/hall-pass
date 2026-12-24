@@ -35,7 +35,7 @@ function toResult(d: HookDecision): HookResult {
     case "feedback":
       return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext: d.suggestion } }) }
     case "ask":
-      return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: d.message } }) }
+      return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: d.message, ...(d.advice && { additionalContext: d.advice }) } }) }
     case "deny":
       return { exitCode: 0, stderr: "", stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: d.message } }) }
     case "pass":
@@ -112,11 +112,11 @@ function expectPass(result: HookResult) {
   expect(result.stdout).toBe("")
 }
 
-/** Check that the hook allowed with feedback (exit 0 + allow JSON with additionalContext) */
-function expectFeedback(result: HookResult, containsText?: string) {
+/** Check that the hook asked, and passed the nudge on beside the question. */
+function expectAdvice(result: HookResult, containsText?: string) {
   expect(result.exitCode).toBe(0)
   const parsed = JSON.parse(result.stdout)
-  expect(parsed.hookSpecificOutput.permissionDecision).toBe("allow")
+  expect(parsed.hookSpecificOutput.permissionDecision).toBe("ask")
   expect(typeof parsed.hookSpecificOutput.additionalContext).toBe("string")
   if (containsText) {
     expect(parsed.hookSpecificOutput.additionalContext).toContain(containsText)
@@ -127,7 +127,7 @@ describe("hook integration", () => {
   describe("should ALLOW (exit 0 + JSON)", () => {
     const allowed = [
       "git status",
-      "git add . && git commit -m 'msg' && git push",
+      "git add . && git commit -m 'msg' && git push origin feature/x",
       "grep -r foo /path | head -20",
       "TEST_URL=http://localhost:3334 bun test server/",
       "for f in *.ts; do echo $f; done",
@@ -155,7 +155,7 @@ describe("hook integration", () => {
       "git status",
       "git log --oneline -5",
       "git diff --stat",
-      "git add . && git commit -m 'msg' && git push",
+      "git add . && git commit -m 'msg' && git push origin feature/x",
       "git log --oneline -5 | cat",
       "git fetch && git pull",
       "git stash && git checkout main && git stash pop",
@@ -509,14 +509,14 @@ describe("hook integration", () => {
     })
   })
 
-  test("invalid JSON input falls through", async () => {
+  test("invalid JSON input asks", async () => {
     const proc = Bun.spawn(["bun", HOOK_PATH], {
       stdin: new Response("not json"),
       stdout: "pipe",
       stderr: "pipe",
     })
-    await proc.exited
-    expect(proc.exitCode).toBe(1)
+    expect(JSON.parse(await new Response(proc.stdout).text()).hookSpecificOutput.permissionDecision).toBe("ask")
+    expect(await proc.exited).toBe(0)
   })
 
   test("allow response contains valid JSON with permissionDecision", async () => {
@@ -621,25 +621,25 @@ describe("source code named secrets.ts, end to end", () => {
   })
 })
 
-describe("feedback layer — should ALLOW with additionalContext nudge", () => {
-  test("curl | python3 -c with json.loads → allow with jq nudge", async () => {
+describe("feedback layer — a nudge goes with the question, and approves nothing", () => {
+  test("curl | python3 -c with json.loads → asks, with the jq nudge", async () => {
     const cmd = `curl -s https://api.example.com | python3 -c "import json, sys; print(json.loads(sys.stdin.read())['key'])"`
-    expectFeedback(await runHook(cmd), "jq")
+    expectAdvice(await runHook(cmd), "jq")
   })
 
-  test("curl | node -e with JSON.parse → allow with jq nudge", async () => {
+  test("curl | node -e with JSON.parse → asks, with the jq nudge", async () => {
     const cmd = `curl -s https://api.example.com | node -e "process.stdin.on('data', d => console.log(JSON.parse(d).key))"`
-    expectFeedback(await runHook(cmd), "jq")
+    expectAdvice(await runHook(cmd), "jq")
   })
 
-  test("python3 -c with string .split() → allow with shell builtins nudge", async () => {
+  test("python3 -c with string .split() → asks, with the shell builtins nudge", async () => {
     const cmd = `python3 -c "print('a,b,c'.split(',')[0])"`
-    expectFeedback(await runHook(cmd), "shell builtins")
+    expectAdvice(await runHook(cmd), "shell builtins")
   })
 
-  test("node -e with .trim() → allow with shell builtins nudge", async () => {
+  test("node -e with .trim() → asks, with the shell builtins nudge", async () => {
     const cmd = `node -e "console.log(' hello '.trim())"`
-    expectFeedback(await runHook(cmd), "shell builtins")
+    expectAdvice(await runHook(cmd), "shell builtins")
   })
 })
 
@@ -653,15 +653,15 @@ describe("docker compose — path false positive fix", () => {
   })
 })
 
-describe("recursive feedback — should ALLOW with additionalContext nudge", () => {
-  test("find -exec python3 -c with json.loads → allow with jq nudge", async () => {
+describe("recursive feedback — a nudge goes with the question", () => {
+  test("find -exec python3 -c with json.loads → asks, with the jq nudge", async () => {
     const cmd = `find . -exec python3 -c "json.loads(data)" {} \\;`
-    expectFeedback(await runHook(cmd), "jq")
+    expectAdvice(await runHook(cmd), "jq")
   })
 
-  test("find -exec node -e with JSON.parse → allow with jq nudge", async () => {
+  test("find -exec node -e with JSON.parse → asks, with the jq nudge", async () => {
     const cmd = `find . -exec node -e "JSON.parse(data)" {} \\;`
-    expectFeedback(await runHook(cmd), "jq")
+    expectAdvice(await runHook(cmd), "jq")
   })
 })
 
@@ -963,8 +963,8 @@ describe("end-to-end binary (real spawn)", () => {
     expectPrompt(await spawnHook("Bash", { command: "git push origin main" }))
   })
 
-  test("feedback: curl | python3 -c json → exit 0 + allow JSON with additionalContext", async () => {
-    expectFeedback(await spawnHook("Bash", { command: "curl -s https://example.com | python3 -c \"import json,sys; json.loads(sys.stdin.read())\"" }))
+  test("feedback: curl | python3 -c json → exit 0 + ask JSON with additionalContext", async () => {
+    expectAdvice(await spawnHook("Bash", { command: "curl -s https://example.com | python3 -c \"import json,sys; json.loads(sys.stdin.read())\"" }))
   })
 
   test("pass: unknown command → exit 0 + no output", async () => {
@@ -1273,12 +1273,12 @@ describe("repository-aware git rules (cwd)", () => {
     expect((await judge(`git -C ${metamaxLike} push origin HEAD:main`, localOrigin)).decision).toBe("ask")
   })
 
-  test("a repository under a scratchpad directory is a throwaway, even with a GitHub origin", async () => {
+  test("a repository under a scratchpad directory keeps the stop when its origin is GitHub", async () => {
     const scratchpad = resolve(mkdtempSync(resolve(tmpdir(), "hall-pass-t11-")), "scratchpad", "repo")
     mkdirSync(scratchpad, { recursive: true })
     sh(scratchpad, "git", "init", "-q")
     sh(scratchpad, "git", "remote", "add", "origin", "git@github.com:worktron/example.git")
-    expect((await judge("git push origin main", scratchpad)).decision).toBe("allow")
+    expect((await judge("git push origin main", scratchpad)).decision).toBe("ask")
     rmSync(resolve(scratchpad, "..", ".."), { recursive: true, force: true })
   })
 

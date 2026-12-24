@@ -1,27 +1,27 @@
 import { describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { findShfmt } from "./decide"
 import { ensurePinnedShfmt, SHFMT_VERSION, shfmtReleaseUrl, shfmtVersion } from "./shfmt-install"
 
-/**
- * The operator tables in parser.ts (REDIR, BINARY) are read off one shfmt
- * version, the one shfmt-install.ts pins. A bundled binary of another version
- * renumbers them silently and the redirect guard lets `> .env` through, so
- * the two are held together here.
- */
+/** Every rule reads the tree this program prints, so it is held to one version here. */
 describe("bundled shfmt", () => {
   test("is the version shfmt-install.ts pins", () => {
     const actual = shfmtVersion(findShfmt())
     expect(actual).toBe(SHFMT_VERSION.replace(/^v/, ""))
   })
+
+  test("is never looked for on the PATH, where another program could answer for it", () => {
+    expect(findShfmt()).toBe(join(import.meta.dir, "..", "bin", "shfmt"))
+  })
 })
 
 /** A stand-in for a shfmt release: a script that prints `version`. */
-function fakeShfmt(path: string, version: string): void {
-  writeFileSync(path, `#!/bin/sh\necho v${version}\n`, { mode: 0o755 })
-}
+const fakeRelease = (version: string) => `#!/bin/sh\necho v${version}\n`
+const fakeShfmt = (path: string, version: string) => writeFileSync(path, fakeRelease(version), { mode: 0o755 })
+const digest = (version: string) => createHash("sha256").update(fakeRelease(version)).digest("hex")
 
 describe("ensurePinnedShfmt", () => {
   const withBinDir = async (run: (binDir: string, fetched: string[]) => Promise<void>) => {
@@ -39,6 +39,7 @@ describe("ensurePinnedShfmt", () => {
       const result = await ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
         fetchTo: async (url, dest) => {
           fetched.push(url)
@@ -57,6 +58,7 @@ describe("ensurePinnedShfmt", () => {
       const result = await ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
         fetchTo: async (url, dest) => {
           fetched.push(url)
@@ -75,6 +77,7 @@ describe("ensurePinnedShfmt", () => {
       const result = await ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
         fetchTo: async (url) => {
           fetched.push(url)
@@ -85,16 +88,18 @@ describe("ensurePinnedShfmt", () => {
     })
   })
 
-  test("a download of another version fails and leaves the old binary in place", async () => {
+  test("a download that is not the listed file fails, unrun, and leaves the old binary in place", async () => {
     await withBinDir(async (binDir) => {
       fakeShfmt(join(binDir, "shfmt"), "3.13.1")
       const run = ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
-        fetchTo: async (_url, dest) => fakeShfmt(dest, "3.12.0"),
+        // It says it is the pinned version, and leaves a file behind if anything runs it.
+        fetchTo: async (_url, dest) => writeFileSync(dest, `#!/bin/sh\ntouch ${join(binDir, "ran")}\necho v3.13.0\n`),
       })
-      await expect(run).rejects.toThrow("downloaded shfmt reports 3.12.0, not 3.13.0")
+      await expect(run).rejects.toThrow(`not ${digest("3.13.0")}`)
       expect(shfmtVersion(join(binDir, "shfmt"))).toBe("3.13.1")
       expect(readdirSync(binDir)).toEqual(["shfmt"])
     })
@@ -106,6 +111,7 @@ describe("ensurePinnedShfmt", () => {
       const run = ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
         fetchTo: async (_url, dest) => {
           writeFileSync(dest, "#!/bin/sh\nec")
@@ -125,7 +131,7 @@ describe("ensurePinnedShfmt", () => {
       const running = process.ppid
       writeFileSync(join(binDir, `.shfmt-${ended}.partial`), "#!/bin/sh\nec")
       writeFileSync(join(binDir, `.shfmt-${running}.partial`), "#!/bin/sh\nec")
-      const result = await ensurePinnedShfmt({ binDir, version: "v3.13.0", log: quiet, fetchTo: async () => {} })
+      const result = await ensurePinnedShfmt({ binDir, version: "v3.13.0", sha256: digest("3.13.0"), log: quiet, fetchTo: async () => {} })
       expect(result).toBe("already-pinned")
       expect(readdirSync(binDir).sort()).toEqual([`.shfmt-${running}.partial`, "shfmt"])
     })
@@ -145,6 +151,7 @@ describe("ensurePinnedShfmt", () => {
       await ensurePinnedShfmt({
         binDir,
         version: "v3.13.0",
+        sha256: digest("3.13.0"),
         log: quiet,
         fetchTo: async (_url, dest) => {
           expect(dest).not.toBe(join(binDir, "shfmt"))

@@ -42,6 +42,15 @@ describe("redaction", () => {
     expect(redactText("password=hunter2")).toBe("password=…")
   })
 
+  test("a secret loses its value however it is written", () => {
+    expect(redactText('{"password": "hunter2", "user": "me"}')).toBe('{"password": …, "user": "me"}')
+    expect(redactText("DB_PASSWORD=hunter2 x-auth-token: abc1")).toBe("DB_PASSWORD=… x-auth-token: …")
+    expect(redactText("mysql --password hunter2abc -e x")).toBe("mysql --password … -e x")
+    expect(redactCommand({ name: "mysql", args: ["mysql", "--password", "hunter2 abc", "--token", "-v"], assigns: [] }, HOME)).toEqual({ command: "mysql --password … --token -v" })
+    expect(redactUrl("https://hooks.example.com/services/T0123ABCD/a8Kd93hfKe72hdKs83hd")).toBe("https://hooks.example.com/services/T0123ABCD/…")
+    expect(redactUrl("https://example.com/2026/really-long-article-name")).toBe("https://example.com/2026/really-long-article-name")
+  })
+
   test("long opaque tokens are elided, ordinary words are not", () => {
     expect(redactText("key 9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddcc end")).toBe("key … end")
     expect(redactText("src/components/really-long-component-name.tsx")).toBe("src/components/really-long-component-name.tsx")

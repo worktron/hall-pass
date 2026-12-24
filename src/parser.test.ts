@@ -1,7 +1,7 @@
 import { describe, test, expect } from "bun:test"
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { extractCommands, extractCommandInfos, extractRedirects, extractPipeTargets, type RedirectInfo } from "./parser.ts"
+import { extractCommands, extractCommandInfos, extractRedirects, extractPipeTargets, type RedirectInfo, readAst } from "./parser.ts"
 
 const bundledShfmt = resolve(import.meta.dir, "..", "bin", "shfmt")
 const shfmtBin = existsSync(bundledShfmt) ? bundledShfmt : "shfmt"
@@ -328,4 +328,9 @@ describe("words read as the shell reads them", () => {
     expect(await stdin("psql <<EOF\n\\d t \\$x \\\\ \\\"\nEOF")).toBe("\\d t $x \\ \\\"\n")
     expect(await stdin("cat <<< a\\ b")).toBe("a b")
   })
+})
+
+test("the numbers shfmt v3.13.0 wrote for operators read as the text the pinned one writes", () => {
+  const tree = readAst('{"Cmd":{"Op":13,"X":{"Redirs":[{"Op":63}]}},"Pos":{"Line":13}}')
+  expect(tree).toEqual({ Cmd: { Op: "|", X: { Redirs: [{ Op: ">" }] } }, Pos: { Line: 13 } })
 })

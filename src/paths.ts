@@ -7,9 +7,11 @@
 
 import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
-import { gitTracksFile } from "./repo.ts"
-import { basename, dirname, extname, resolve } from "path"
-import { lstatSync } from "fs"
+import { gitTracksFile, isScratchDir } from "./repo.ts"
+import { basename, dirname, extname, isAbsolute, join, resolve } from "path"
+import { existsSync, lstatSync, readdirSync, realpathSync } from "fs"
+import { homedir, userInfo } from "os"
+import type { Scope } from "./places.ts"
 import type { CommandInfo } from "./parser.ts"
 
 export interface PathDecision {
@@ -63,11 +65,152 @@ function looksLikePath(arg: string): boolean {
 /** Match a resolved path against a glob pattern. */
 function matchesPattern(filePath: string, pattern: string): boolean {
   // Resolve the path for consistent matching
-  const resolved = resolve(expandTilde(filePath))
-  const expandedPattern = expandTilde(pattern)
+  // macOS finds a file in any case, so `~/.SSH/ID_RSA` is the same file.
+  const resolved = resolve(expandTilde(filePath)).toLowerCase()
+  const expandedPattern = expandTilde(pattern).toLowerCase()
+  if (new Bun.Glob(expandedPattern).match(resolved)) return true
+  // The folder a `dir/**` pattern protects holds everything it protects.
+  return expandedPattern.endsWith("/**") && !expandedPattern.startsWith("**") && resolved === expandedPattern.slice(0, -3)
+}
 
-  const glob = new Bun.Glob(expandedPattern)
-  return glob.match(resolved)
+/** Files protected for their name alone. In a temp folder a wildcard such as `*.log` meets one by chance (`secret-asker.log`). */
+const NAMED_SECRET = /^(?:secret|credentials)/i
+
+/** Words and files looked at for one word of a command. */
+const MAX_MATCHES = 256
+
+/** The words a brace list stands for; the word itself when it has none. */
+export function braces(word: string): string[] {
+  let words = [word]
+  for (let round = 0; round < 6 && words.length < MAX_MATCHES; round++) {
+    const next = words.flatMap((w) => {
+      const m = w.match(/^([^]*?)\{([^{}]*,[^{}]*)\}([^]*)$/)
+      return m ? m[2]!.split(",").map((part) => m[1]! + part + m[3]!) : [w]
+    })
+    if (next.length === words.length) return next
+    words = next
+  }
+  return words
+}
+
+/** The files a path with wildcards matches now, folder by folder as the shell does it. */
+function wildcards(path: string): string[] {
+  if (!/[*?[]/.test(path)) return [path]
+  let found = ["/"]
+  for (const segment of path.split("/").filter(Boolean)) {
+    if (!/[*?[]/.test(segment)) { found = found.map((f) => join(f, segment)); continue }
+    const glob = new Bun.Glob(segment.toLowerCase())
+    found = found.flatMap((f) => {
+      try { return readdirSync(f).filter((e) => (segment.startsWith(".") || !e.startsWith(".")) && glob.match(e.toLowerCase())).slice(0, 2000).map((e) => join(f, e)) } catch { return [] }
+    }).slice(0, 4000)
+  }
+  return found
+}
+
+/** Every file a word could name, from every folder the line could stand in. */
+export function filesNamed(word: string, scope?: Scope): string[] {
+  return braces(word).flatMap((w) => {
+    const own = `~${userInfo().username}`
+    const path = expandTilde(w === own || w.startsWith(own + "/") ? "~" + w.slice(own.length) : w)
+    const from = isAbsolute(path) ? [path] : scope?.places?.map((place) => resolve(place, path)) ?? [resolve(path)]
+    return from.flatMap(wildcards).flatMap((f) => {
+      try { return [f, realpathSync(f)] } catch { return [f] }
+    })
+  })
+}
+
+/** Whether a line may do this to every file a word could name, from every folder it could stand in. */
+export function checkNamedFiles(word: string, operation: Operation, config: HallPassConfig, scope?: Scope): PathDecision {
+  const files = word.includes("$") ? [word] : [word, ...filesNamed(word, scope)]
+  return files.map((file) => checkFilePath(file, operation, config)).find((d) => !d.allowed) ?? { allowed: true, reason: "" }
+}
+
+/** What a word names besides itself: an option's value, `@file`, `name=@file`, a mount's host side. */
+function pathsIn(word: string): string[] {
+  const value = word.match(/^-{0,2}[\w.-]+=([^]+)$/)?.[1] ?? word.match(/^-[A-Za-z]+([~/.@][^]*)$/)?.[1]
+  const bare = [word, ...(value ? [value] : [])].map((w) => w.replace(/^@/, ""))
+  return [...new Set(bare.flatMap((w) => (/^[~/.][^:]*:/.test(w) ? [w, w.split(":")[0]!] : [w])))].filter((w) => !w.startsWith("-"))
+}
+
+/** Commands whose words are text, names, or a key they use without showing it; or whose inner command is judged by itself. */
+const NO_FILE_WORDS = new Set([
+  "echo", "printf", "test", "[", "export", "cd", "pushd", "which", "type", "ls", "basename", "dirname", "realpath", "readlink", "true", ":",
+  "ssh", "ssh-add", "ssh-keygen", "sftp", "op", "read", "kill", "pgrep", "pkill",
+  "xargs", "env", "command", "exec", "eval", "sh", "bash", "zsh", "apply_patch",
+])
+
+/** Commands whose first operand is a pattern or a program, unless an option already gave it. */
+const SCRIPT_FIRST = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "jq", "perl", "mdfind"])
+const SCRIPT_OPTION = /^(?:-[a-zA-Z]*[ef]|--(?:regexp|file|expression|from-file)(?:=.*)?|--files)$/
+
+/** Options whose value is text or a pattern, never a file to open. */
+const TEXT_OPTION = /^(?:-g|--glob|--iglob|--exclude|--exclude-dir|--include|-name|-iname|-path|-m|--message|-e|--regexp|--arg|-H|--header)$/
+
+/** Options whose value is a file the command writes. */
+const OUTPUT_OPTION = /^(?:-o|-O|--output|--out|--output-document|-fprintf?0?|-fls|--tee|--log-file)$/
+const OUTPUT_WORD = /^--(?:output|output-document|out|tee|log-file)=/
+
+/** The places in `args` a pattern or program sits, for the commands that take one first. */
+function scriptWord(name: string, args: string[]): number {
+  if (!SCRIPT_FIRST.has(name) || args.some((a) => SCRIPT_OPTION.test(a))) return -1
+  // `grep -m 5 pattern`: a number after an option is its value.
+  return args.findIndex((a, i) => i > 0 && !a.startsWith("-") && !(/^\d+$/.test(a) && args[i - 1]!.startsWith("-") && i < args.length - 1))
+}
+
+/**
+ * Where the last operand sits, never the first one. A word after an option may
+ * be that option's value (`a b --exclude x`), so the one before it counts too.
+ */
+function lastOperands(args: string[]): number[] {
+  const words = args.flatMap((a, i) => (i > 0 && !a.startsWith("-") ? [i] : [])).slice(1)
+  const from = words.findLastIndex((i) => !args[i - 1]!.startsWith("-"))
+  return words.slice(Math.max(from, 0))
+}
+
+/** Whether the word at `i` is a file the command writes. */
+function isWritten(name: string, args: string[], i: number): boolean {
+  if (OUTPUT_OPTION.test(args[i - 1] ?? "") || OUTPUT_WORD.test(args[i]!)) return true
+  if (name === "psql" && (args[i - 1] === "-L" || /^-L./.test(args[i]!))) return true
+  if (name === "rsync" || name === "uniq") return args.includes("--remove-source-files") || lastOperands(args).includes(i)
+  return name === "aws"
+}
+
+/** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
+function uploadedWords(args: string[]): (i: number) => boolean {
+  const sendsFiles = args.some((a, i) => /^(?:gist|release|ssh-key|gpg-key)$/.test(a) && args.slice(i + 1).some((b) => /^(?:create|new|edit|upload|add)$/.test(b)))
+  const FILE_OPTION = /^(?:-F|--body-file|--notes-file|--input|-f|--env-file|--field|-a|--add)$/
+  return (i) => sendsFiles || FILE_OPTION.test(args[i - 1]!) || /^(?:-[Ff]|--(?:body-file|notes-file|input|env-file|field)=)/.test(args[i]!)
+}
+
+/**
+ * Any command given a protected file by name: the rule for every program that
+ * is not in PATH_AWARE_COMMANDS. A bare word counts only when such a file is
+ * there, since most words are not files.
+ */
+export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
+  const open: PathDecision = { allowed: true, reason: "" }
+  if (NO_FILE_WORDS.has(name)) return open
+  // git's words are branches and paths in the repository, but for a file it is told to write.
+  const onlyWritten = name === "git" && !args.includes("--no-index")
+  if (name === "find" && !args.some((a) => /^-(?:exec|ok|delete|fprint|fls)/.test(a))) return open
+  const script = scriptWord(name, args)
+  const uploads = name === "gh" ? uploadedWords(args) : null
+  // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
+  const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
+  const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
+  for (const [i, word] of args.entries()) {
+    if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
+    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
+    const operation = isWritten(name, args, i) ? "write" : "read"
+    for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
+      for (const file of filesNamed(path, scope)) {
+        if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
+        const decision = checkFilePath(file, operation, config)
+        if (!decision.allowed) return decision
+      }
+    }
+  }
+  return open
 }
 
 /**
@@ -95,14 +238,13 @@ function isPublicSshFile(filePath: string): boolean {
   try { return !lstatSync(resolved).isSymbolicLink() } catch { return true }
 }
 
+/** `copy` is what cp does to its source: a write, but for the patterns that let a file be copied elsewhere. */
+type Operation = "read" | "write" | "delete" | "copy"
+
 /**
  * Check a single file path against protection rules.
  */
-export function checkFilePath(
-  filePath: string,
-  operation: "read" | "write" | "delete",
-  config: HallPassConfig,
-): PathDecision {
+export function checkFilePath(filePath: string, operation: Operation, config: HallPassConfig): PathDecision {
   // Check protected paths — block ALL operations
   const exempt = config.paths.exempt_tracked_source_code ?? []
   const publicRead = config.paths.exempt_public_ssh ?? []
@@ -116,8 +258,9 @@ export function checkFilePath(
   }
 
   // Check read_only paths — block write/delete
-  if (operation === "write" || operation === "delete") {
+  if (operation !== "read") {
     for (const pattern of config.paths.read_only) {
+      if (operation === "copy" && config.paths.copyable?.includes(pattern)) continue
       if (matchesPattern(filePath, pattern)) {
         return { allowed: false, reason: `matches read-only path ${pattern}` }
       }
@@ -173,20 +316,35 @@ export function checkCommandPaths(
   commandInfo: CommandInfo,
   config: HallPassConfig,
   strict = false,
+  scope?: Scope,
 ): PathDecision {
   const operation = getOperationType(commandInfo.name)
   // args[0] is the command name itself, skip it
   const args = commandInfo.args.slice(1)
   const written = writtenWords(commandInfo.name, args)
+  // cp's words before its last one are its sources, unless -t names the target first.
+  const target = commandInfo.name === "cp" && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? lastOperands(commandInfo.args)[0] : undefined
+  const lastSource = (target ?? 1) - 1
   let unknown: string | undefined
 
   for (const [i, arg] of args.entries()) {
-    if (arg.startsWith("-")) continue // skip flags
+    if (arg.startsWith("-")) {
+      // The file an option holds: `cp --target-directory=<folder>`.
+      const held = pathsIn(arg).filter((p) => looksLikePath(p) && !/[$\s]/.test(p))
+      const blocked = held.map((p) => checkNamedFiles(p, commandInfo.name === "cp" ? "write" : operation, config, scope)).find((d) => !d.allowed)
+      if (blocked) return blocked
+      continue
+    }
     if (strict && arg.replaceAll(XARGS_INPUT, "").includes("$")) unknown ??= arg
-    if (!looksLikePath(arg)) continue
+    // A value the line does not pin down, or prose, counts only when it looks like a path.
+    const vague = /[$\s]/.test(arg)
+    if (vague && !looksLikePath(arg)) continue
 
-    const decision = checkFilePath(arg, written.has(i) ? "write" : operation, config)
-    if (!decision.allowed) return decision
+    // Every operand of these commands is a file, so a bare name counts too.
+    for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
+      const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config)
+      if (!decision.allowed) return decision
+    }
   }
 
   return unknown ? { allowed: true, reason: "", unknown } : { allowed: true, reason: "" }

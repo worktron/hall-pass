@@ -68,7 +68,10 @@ export const QUESTIONS_VERSION = createHash("sha256").update(JSON.stringify(KIND
 const ARG_CHARS = 2000
 const STDIN_CHARS = 1000
 
-/** Origin and path, with credentials dropped and only query parameter names kept. */
+/** A path segment long and mixed enough to be a key: a webhook's address is its password. */
+const OPAQUE_SEGMENT = /^(?=.*\d)(?=.*[A-Za-z])[\w=.~-]{16,}$/
+
+/** Origin and path, with credentials and key-like path segments dropped and only query parameter names kept. */
 export function redactUrl(raw: string): string {
   if (/^op:\/\//i.test(raw)) return "op://…"
   try {
@@ -76,11 +79,16 @@ export function redactUrl(raw: string): string {
     const names = [...url.searchParams.keys()]
     const query = names.length ? "?" + names.map((n) => `${n}=…`).join("&") : ""
     const host = url.host ? `//${url.host}` : ""
-    return `${url.protocol}${host}${url.pathname}${query}`
+    const path = url.pathname.split("/").map((s) => (OPAQUE_SEGMENT.test(s) ? "…" : s)).join("/")
+    return `${url.protocol}${host}${path}${query}`
   } catch {
     return raw.replace(/\?.*$/, "?…")
   }
 }
+
+/** A name that says its value is a secret, whatever is around it: `DB_PASSWORD`, `"api_key"`, `x-auth-token`. */
+const SECRET_NAME = "[\\w-]*(?:authorization|cookie|api[-_]?key|token|password|passwd|secret|credential)[\\w-]*"
+const SECRET_FLAG = new RegExp(`^--?${SECRET_NAME}$`, "i")
 
 /** One word or heredoc with everything that might be a secret taken out. */
 export function redactText(text: string, home = homedir()): string {
@@ -88,9 +96,10 @@ export function redactText(text: string, home = homedir()): string {
   if (home) out = out.split(home).join("~")
   out = out.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`]+/gi, (url) => redactUrl(url))
   out = out.replace(
-    /\b(authorization|cookie|x-api-key|api[-_]?key|access[-_]?token|token|password|passwd|secret)(\s*[:=]\s*)((?:bearer|basic|token)\s+\S+|"[^"]*"|'[^']*'|\S+)/gi,
-    "$1$2…",
+    new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)((?:bearer|basic|token)\\s+\\S+|"[^"]*"|'[^']*'|[^\\s,}]+)`, "gi"),
+    "$1…",
   )
+  out = out.replace(new RegExp(`(--?${SECRET_NAME}\\s+)("[^"]*"|'[^']*'|[^\\s-]\\S*)`, "gi"), "$1…")
   // Long opaque strings with letters and digits: keys, tokens, hashes.
   out = out.replace(/(?<![\w/.-])(?=[A-Za-z0-9_+/=-]*\d)(?=[A-Za-z0-9_+/=-]*[A-Za-z])[A-Za-z0-9_+/=-]{32,}/g, "…")
   return out
@@ -113,7 +122,7 @@ export interface JevState {
 
 /** What Jev sees for one command, or null when it must not be sent. */
 export function redactCommand(cmd: CommandInfo, home = homedir()): JevState | null {
-  const words = [...cmd.assigns.map((a) => `${a.name}=…`), ...cmd.args.map((a) => quote(redactText(a, home)))]
+  const words = [...cmd.assigns.map((a) => `${a.name}=…`), ...cmd.args.map((a, i) => (SECRET_FLAG.test(cmd.args[i - 1] ?? "") && !a.startsWith("-") ? "…" : quote(redactText(a, home))))]
   const state: JevState = { command: cap(words.join(" "), ARG_CHARS) }
   if (cmd.stdin) state.stdin = cap(redactText(cmd.stdin, home), STDIN_CHARS)
   if (detectSecret(JSON.stringify(state))) return null

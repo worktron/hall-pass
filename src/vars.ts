@@ -73,17 +73,14 @@ const DECLARATIONS = new Set(["export", "declare", "typeset", "local", "readonly
 /** Arithmetic evaluates variables' values as expressions, which can assign anything. */
 const ARITHMETIC_NODES = new Set(["ArithmCmd", "ArithmExp", "LetClause", "CStyleLoop"])
 
-/**
- * `[[ ]]` operators that compare as arithmetic (-eq -ne -le -ge -lt -gt),
- * as the pinned shfmt numbers them; vars.test.ts checks each one.
- */
-export const ARITHMETIC_TESTS: ReadonlySet<number> = new Set([133, 134, 135, 136, 137, 138])
+/** `[[ ]]` operators that compare as arithmetic. */
+export const ARITHMETIC_TESTS: ReadonlySet<unknown> = new Set(["-eq", "-ne", "-le", "-ge", "-lt", "-gt"])
 
-/** `[[ -v name ]]`, as the pinned shfmt numbers it; vars.test.ts checks it. */
-export const VARIABLE_SET_TEST = 127
+/** `[[ -v name ]]` */
+export const VARIABLE_SET_TEST = "-v"
 
-/** `${X@P}`, which runs X as a prompt string: `$(...)` and arithmetic in it too. The pinned shfmt's number for the `@`. */
-export const TRANSFORM = 100
+/** The `@` of `${X@P}`, which runs X as a prompt string: `$(...)` and arithmetic in it too. */
+export const TRANSFORM = "@"
 
 /** A variable's name with a subscript, which is arithmetic unless it is a plain number, @ or *; `-va[X]` is printf's. */
 const ARITHMETIC_SUBSCRIPT = /^(?:-\w)?[A-Za-z_]\w*\[(?!(?:\d+|@|\*)\])/
@@ -342,7 +339,7 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
         break
       case "TestClause":
       case "BinaryTest":
-        if (ARITHMETIC_TESTS.has(n.Op as number)) scan.unbounded = true
+        if (ARITHMETIC_TESTS.has(n.Op)) scan.unbounded = true
         break
       case "CoprocClause": {
         // coproc NAME makes NAME an array of file descriptors.
@@ -377,7 +374,8 @@ export function scanWriters(ast: unknown, known: LiteralVars = candidates(ast), 
     // A redirect `{S}>file` stores the file descriptor it opens in S.
     const fd = (n.N as Node | undefined)?.Value
     if (typeof fd === "string" && fd.startsWith("{")) scan.doubted.add(fd.slice(1, -1))
-    // `{q[X]}>file` does too, and evaluates X; shfmt reads the braces as an argument.
+    // `{q[X]}>file` does too, and evaluates X; before v3.14 shfmt read the braces as an argument.
+    if (typeof fd === "string" && fd.includes("[")) scan.unbounded = true
     if (n.Type === "CallExpr" && ((n.Args as Node[] | undefined) ?? []).some((arg) => /^\{\w+\[.*\]\}$/.test(unquotedText(arg)))) scan.unbounded = true
 
     for (const value of Object.values(n)) {

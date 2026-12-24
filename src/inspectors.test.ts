@@ -358,8 +358,8 @@ describe("evaluateBashCommand", () => {
         expectPrompt(cmd("sed", "-i", "", "s/a/b/", "ok.ts", "/home/u/.ssh/config"), protectedCtx)
       })
 
-      test("read-only sed on a protected path is still fine", () => {
-        expectAllow(cmd("sed", "-n", "1,5p", "/home/u/.ssh/config"), protectedCtx)
+      test("a sed that prints a protected file is a read of it", () => {
+        expectPrompt(cmd("sed", "-n", "1,5p", "/home/u/.ssh/config"), protectedCtx)
       })
     })
 
@@ -1167,8 +1167,8 @@ describe("evaluateBashCommand", () => {
       expectAllow(cmd("aws", "ecs", "list-clusters"))
     })
 
-    test("aws secretsmanager get-secret-value → allow", () => {
-      expectAllow(cmd("aws", "secretsmanager", "get-secret-value", "--secret-id", "foo"))
+    test("aws secretsmanager get-secret-value → prompt, since it prints a secret", () => {
+      expectPrompt(cmd("aws", "secretsmanager", "get-secret-value", "--secret-id", "foo"))
     })
 
     test("aws ssm get-parameter → allow", () => {
@@ -1568,8 +1568,8 @@ describe("evaluateBashCommand", () => {
       expectAllow(cmd("git", "status"))
     })
 
-    test("git push --force (no branch) → allow (only protected branches prompt)", () => {
-      expectAllow(cmd("git", "push", "--force"))
+    test("git push --force from no known folder → a judgment call, since the branch it is on cannot be read", () => {
+      expectPrompt(cmd("git", "push", "--force"))
     })
 
     test("git push origin main → prompt (default protected branch)", () => {
@@ -2017,16 +2017,16 @@ describe("evaluateBashCommand", () => {
   })
 
   describe("recursive evaluation", () => {
-    test("find -exec python3 -c with JSON → feedback (recursive)", () => {
+    test("find -exec python3 -c with JSON → prompt, with the nudge (recursive)", () => {
       const c = cmd("find", ".", "-exec", "python3", "-c", "json.loads(data)", "{}", ";")
       const result = evaluateBashCommand(c, makeCtx())
-      expect(result.decision).toBe("feedback")
+      expect(result).toMatchObject({ decision: "prompt", advice: expect.any(String) })
     })
 
-    test("xargs with python3 -c with string ops → feedback (recursive)", () => {
+    test("xargs with python3 -c with string ops → prompt, with the nudge (recursive)", () => {
       const c = cmd("xargs", "python3", "-c", "print('a,b,c'.split(',')[0])")
       const result = evaluateBashCommand(c, makeCtx())
-      expect(result.decision).toBe("feedback")
+      expect(result).toMatchObject({ decision: "prompt", advice: expect.any(String) })
     })
   })
 })

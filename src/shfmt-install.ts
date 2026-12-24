@@ -8,10 +8,25 @@
  * Run directly: `bun src/shfmt-install.ts`.
  */
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { resolve } from "node:path"
 
-export const SHFMT_VERSION = "v3.13.0"
+export const SHFMT_VERSION = "v3.15.0"
+
+/**
+ * SHA-256 of each platform's binary of SHFMT_VERSION, as GitHub lists it on
+ * the release. Every hook runs this program, so a download is checked by what
+ * it is, not by the version it says it is. Changes together with the version.
+ */
+const SHFMT_SHA256: Record<string, string> = {
+  darwin_amd64: "443074cbeda9421d3733e33f2600f918f92a0e3386dfd012379a7c933f06e89d",
+  darwin_arm64: "f47c095e05b61181986ae2043ff5025b6b7232ac194a75f519ab3f8e364653a9",
+  linux_amd64: "f2492d84c0608cccadabf7b1f94f0b669352f17c5d19ecac5f1418b6835f5e41",
+  linux_arm64: "80d76b688845a088c186a33842ab92678de473535e8c4a52a8777d0c69bd435a",
+}
+
+const PLATFORM = `${process.platform === "darwin" ? "darwin" : "linux"}_${process.arch === "arm64" ? "arm64" : "amd64"}`
 
 export const BUNDLED_SHFMT_DIR = resolve(import.meta.dir, "..", "bin")
 
@@ -28,9 +43,7 @@ export function shfmtVersion(bin: string): string | null {
 }
 
 export function shfmtReleaseUrl(version = SHFMT_VERSION): string {
-  const platform = process.platform === "darwin" ? "darwin" : "linux"
-  const arch = process.arch === "arm64" ? "arm64" : "amd64"
-  return `https://github.com/mvdan/sh/releases/download/${version}/shfmt_${version}_${platform}_${arch}`
+  return `https://github.com/mvdan/sh/releases/download/${version}/shfmt_${version}_${PLATFORM}`
 }
 
 /** Writes the binary at `url` to `dest`. Throws when the download fails. */
@@ -39,6 +52,8 @@ async function download(url: string, dest: string): Promise<void> {
   if (!resp.ok) throw new Error(`Failed to download shfmt: ${resp.status} ${resp.statusText} (${url})`)
   await Bun.write(dest, resp)
 }
+
+export const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")
 
 export type EnsureResult = "already-pinned" | "installed"
 
@@ -78,13 +93,14 @@ export function clearLeftoverPartials(binDir: string, log: (line: string) => voi
 }
 
 /**
- * Makes `<binDir>/shfmt` the pinned version: leaves it when it already is,
- * else downloads the pinned release over it. Throws when the downloaded
- * binary still reports another version.
+ * Makes `<binDir>/shfmt` the pinned binary: leaves it when it already is,
+ * else downloads the pinned release over it. Throws, before running it, when
+ * the downloaded file is not the one the release lists.
  */
 export async function ensurePinnedShfmt(opts: {
   binDir?: string
   version?: string
+  sha256?: string
   fetchTo?: (url: string, dest: string) => Promise<void>
   log?: (line: string) => void
 } = {}): Promise<EnsureResult> {
@@ -93,16 +109,16 @@ export async function ensurePinnedShfmt(opts: {
   const fetchTo = opts.fetchTo ?? download
   const log = opts.log ?? console.log
   const dest = resolve(binDir, "shfmt")
-  const want = version.replace(/^v/, "")
+  const want = opts.sha256 ?? SHFMT_SHA256[PLATFORM]!
 
   clearLeftoverPartials(binDir, log)
-  const have = shfmtVersion(dest)
-  if (have === want) {
+  if (existsSync(dest) && sha256(dest) === want) {
     log(`shfmt ${version} already at ${dest}`)
     return "already-pinned"
   }
 
-  log(have ? `shfmt at ${dest} is ${have}, replacing it with ${version}` : `Downloading shfmt ${version}...`)
+  const have = shfmtVersion(dest)
+  log(have ? `shfmt at ${dest} is ${have}, replacing it with the pinned ${version}` : `Downloading shfmt ${version}...`)
   mkdirSync(binDir, { recursive: true })
   // Every hook runs bin/shfmt, so the new binary is written beside it, checked,
   // and renamed over it: no hook sees a partial file, and a failed download
@@ -110,9 +126,9 @@ export async function ensurePinnedShfmt(opts: {
   const partial = resolve(binDir, `.shfmt-${process.pid}.partial`)
   try {
     await fetchTo(shfmtReleaseUrl(version), partial)
+    const got = sha256(partial)
+    if (got !== want) throw new Error(`downloaded shfmt has SHA-256 ${got}, not ${want}; ${dest} left as it was`)
     chmodSync(partial, 0o755)
-    const got = shfmtVersion(partial)
-    if (got !== want) throw new Error(`downloaded shfmt reports ${got ?? "nothing"}, not ${want}; ${dest} left as it was`)
     renameSync(partial, dest)
   } finally {
     rmSync(partial, { force: true })

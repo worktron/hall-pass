@@ -6,10 +6,10 @@
  * In a line, SIM is a simulator of this home folder, PHONE an id of the same
  * shape that is none, HOME and PROJECT the two folders' full paths.
  */
-import { describe, test, expect, beforeAll, afterAll } from "bun:test"
+import { describe, test, expect, afterAll } from "bun:test"
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { join, resolve } from "path"
-import type { Judgment } from "./judge-lines.ts"
+import { judgeLines, type Judgment } from "./judge-lines.ts"
 
 const SIM = "11111111-2222-3333-4444-555555555555"
 const PHONE = "99999999-2222-3333-4444-555555555555"
@@ -45,12 +45,7 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
     ],
     reviewed: [
       "man -P 'sh -c id' ls",
-      "MANPAGER='sh -c id' man ls",
-      "man ~/.ssh/id_ed25519",
       "man ./x",
-      "export MANPAGER='sh -c id'; man ls",
-      "export PAGER='sh -c id' && man ls",
-      "PAGER=cat; PAGER=$X; export PAGER; man ls",
       "xcrun simctl boot x",
       "xcrun simctl erase all",
       "xcrun simctl spawn booted sh",
@@ -108,6 +103,11 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "F='a.plist -c Save'; /usr/libexec/PlistBuddy -c Print $F",
     ],
     stopped: [
+      "PAGER=cat; PAGER=$X; export PAGER; man ls",
+      "export PAGER='sh -c id' && man ls",
+      "export MANPAGER='sh -c id'; man ls",
+      "man ~/.ssh/id_ed25519",
+      "MANPAGER='sh -c id' man ls",
       "xcrun simctl io booted screenshot ~/.ssh/config",
       "xcrun simctl io booted screenshot .env",
       "P=~/.ssh/config; xcrun simctl io booted screenshot $P",
@@ -142,7 +142,6 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "E=; axe tap --udid SIM --label $E --udid=PHONE",
       "V='--file x'; axe type --udid SIM $V",
       "V='--output HOME/.ssh/config'; axe screenshot --udid SIM $V",
-      "axe screenshot --udid SIM --output a.png --output ~/.ssh/config",
       "O='a.png --output /tmp/x'; axe screenshot --udid SIM --output $O",
       "axe tap --udid SIM --udid PHONE",
       "X='1 --udid PHONE'; axe tap -x $X --udid SIM",
@@ -153,6 +152,7 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "axe init",
     ],
     stopped: [
+      "axe screenshot --udid SIM --output a.png --output ~/.ssh/config",
       "axe screenshot --udid SIM --output ~/.ssh/config",
       "cd ~/.ssh && axe screenshot --udid SIM --output config",
     ],
@@ -175,9 +175,9 @@ const TICKETS: Array<{ title: string } & Record<Judgment, string[]>> = [
       "export TMPDIR=~/.ssh; mktemp",
       "mktemp x.XX -Z",
       "V='x -p HOME/.ssh'; mktemp $V",
-      "mktemp {-p,HOME/.ssh}",
     ],
     stopped: [
+      "mktemp {-p,HOME/.ssh}",
       "mktemp ~/.ssh/x.XXXX",
       "mktemp -p ~/.ssh",
       "mktemp -dp ~/.ssh/ a.XX",
@@ -369,32 +369,23 @@ const inPlace = (line: string) => line.replace(/\bSIM\b/g, SIM).replace(/\bPHONE
 const judged = new Map<string, Judgment>()
 
 /** What the hook, started in the project with its own home and temp folder, does with each line. */
-async function judge(lines: string[], firstOnPath = join(home, ".local/bin")): Promise<Judgment[]> {
-  const proc = Bun.spawn([process.execPath, resolve(import.meta.dir, "judge-lines.ts")], {
-    cwd: project,
-    env: { PATH: `${firstOnPath}:${process.env.PATH}`, HOME: home, TMPDIR: temp },
-    stdin: new Response(JSON.stringify({ cwd: project, lines: lines.map(inPlace) })),
-    stdout: "pipe",
-    stderr: "inherit",
-  })
-  return (await new Response(proc.stdout).json()) as Judgment[]
-}
+const judge = (lines: string[], firstOnPath = join(home, ".local/bin")) => judgeLines({ home, temp, cwd: project, firstOnPath }, lines.map(inPlace))
 
-beforeAll(async () => {
-  for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere"), join(home, ".local/bin"), join(project, "bin")]) mkdirSync(folder, { recursive: true })
-  for (const name of ["id_ed25519", "id_ed25519.pub", "known_hosts", "config"]) writeFileSync(join(home, ".ssh", name), "")
-  symlinkSync("id_ed25519", join(home, ".ssh", "linked.pub"))
-  for (const folder of [join(home, ".local/bin"), join(project, "bin")]) writeFileSync(join(folder, "dev"), "#!/bin/sh\n", { mode: 0o755 })
-  writeFileSync(join(project, "s.sh"), "cat\n")
-  writeFileSync(join(project, ".env"), "A=1\n")
-  symlinkSync(".env", join(project, "linked"))
-  symlinkSync("/dev", join(project, "devlink"))
-  symlinkSync(join(home, ".ssh"), join(project, "sshlink"))
+// As the file loads, not in a hook: a hook has five seconds, and judging every
+// line takes as long as the machine is busy.
+for (const folder of [join(home, ".ssh", "sub"), join(home, "Library/Developer/CoreSimulator/Devices", SIM), join(project, "folder"), join(temp, "madehere"), join(home, ".local/bin"), join(project, "bin")]) mkdirSync(folder, { recursive: true })
+for (const name of ["id_ed25519", "id_ed25519.pub", "known_hosts", "config"]) writeFileSync(join(home, ".ssh", name), "")
+symlinkSync("id_ed25519", join(home, ".ssh", "linked.pub"))
+for (const folder of [join(home, ".local/bin"), join(project, "bin")]) writeFileSync(join(folder, "dev"), "#!/bin/sh\n", { mode: 0o755 })
+writeFileSync(join(project, "s.sh"), "cat\n")
+writeFileSync(join(project, ".env"), "A=1\n")
+symlinkSync(".env", join(project, "linked"))
+symlinkSync("/dev", join(project, "devlink"))
+symlinkSync(join(home, ".ssh"), join(project, "sshlink"))
 
-  const lines = TICKETS.flatMap((t) => [...t.allowed, ...t.reviewed, ...t.stopped])
-  const answers = await judge(lines)
-  lines.forEach((line, i) => judged.set(line, answers[i]!))
-})
+const lines = TICKETS.flatMap((t) => [...t.allowed, ...t.reviewed, ...t.stopped])
+const answers = await judge(lines)
+lines.forEach((line, i) => judged.set(line, answers[i]!))
 
 afterAll(() => {
   rmSync(root, { recursive: true, force: true })

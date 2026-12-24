@@ -14,6 +14,7 @@
 import { statSync } from "fs"
 import { auditArchives, type AuditEntry } from "./audit.ts"
 import { makeDecideReplay } from "./eval.ts"
+import { printable } from "./printable.ts"
 
 export const WEEK_MS = 7 * 86_400_000
 const UNKNOWN_PIPELINE = "unknown commands in pipeline"
@@ -210,7 +211,8 @@ const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`
 const when = (ms: number) =>
   new Date(ms).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZoneName: "short" })
 
-function table(rows: string[][], rightAligned: number): string[] {
+function table(cells: string[][], rightAligned: number): string[] {
+  const rows = cells.map((r) => r.map(printable))
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)))
   return rows.map((r) =>
     "  " + r.map((cell, i) => (i < rightAligned ? cell.padStart(widths[i]!) : i === r.length - 1 ? cell : cell.padEnd(widths[i]!))).join("  ").trimEnd(),

@@ -7,11 +7,8 @@
  * node -e) or that proxy other commands (e.g., xargs, nohup, exec).
  */
 export const SAFE_COMMANDS = new Set([
-  // ── Version control ──────────────────────────────────────────────────
-  "gh",
-
   // ── JS/TS ecosystem ──────────────────────────────────────────────────
-  "bun", "bunx", "npm", "npx", "yarn", "pnpm", "deno", "tsc",
+  "bun", "bunx", "yarn", "pnpm", "deno", "tsc",
 
   // ── Build tools & language toolchains ────────────────────────────────
   "cargo", "go", "make", "cmake",
@@ -108,7 +105,7 @@ export const SAFE_COMMANDS = new Set([
 
 
 /** Commands that run piped input as code: `curl … | bash` is a hard stop (decide.ts, and evaluate.ts past a wrapper). */
-export const PIPE_SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "fish", "eval"])
+export const PIPE_SHELLS: ReadonlySet<string> = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "eval"])
 
 /**
  * Database clients that get deeper inspection.
@@ -144,29 +141,11 @@ export const DANGEROUS_COMMANDS = new Set([
 ])
 
 /**
- * Environment variables that load or run code inside an otherwise-safe
- * command. Setting one is code injection, not a judgment call, so it prompts
- * in every permission mode — the auto-mode classifier never gets to wave it
- * through (see decide.ts).
- */
-export const INJECTION_ENV_VARS = new Set([
-  "LD_PRELOAD",
-  "LD_LIBRARY_PATH",
-  "DYLD_INSERT_LIBRARIES",  // macOS equivalent
-  "DYLD_LIBRARY_PATH",
-  "BASH_ENV",
-  "ENV",                     // sh equivalent of BASH_ENV
-  "PROMPT_COMMAND",
-])
-
-/**
- * Environment variables that should never be set as command prefixes.
- * The injection set above, plus hijacking vectors that are usually benign
+ * Variables a command prefix can hijack a command with. Usually benign
  * (`while IFS= read -r line` is the idiom) but worth a look in Manual mode.
+ * The ones that load code are a hard stop, and are listed in injection.ts.
  */
 export const DANGEROUS_ENV_VARS = new Set([
-  ...INJECTION_ENV_VARS,
-  // Hijacking attack vectors
   "IFS",                     // field separator injection
   "SHELL",                   // shell override
   "HOME",                    // home directory override

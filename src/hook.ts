@@ -21,14 +21,14 @@
  *   Notification = a native permission prompt was shown (permission_prompt)
  */
 
-import { loadConfig } from "./config.ts"
+import { loadConfig, withRunningCopy } from "./config.ts"
 import { createDebug } from "./debug.ts"
 import { createAudit, type AuditContext } from "./audit.ts"
-import { decide, findShfmt, type HookDecision } from "./decide.ts"
+import { decide, failed, findShfmt, type HookDecision } from "./decide.ts"
 import { createDiag } from "./diag.ts"
 import { redactedStart } from "./redact.ts"
 
-// Diagnostic log — /tmp/hall-pass-diag.log, capped; see diag.ts.
+// Diagnostic log — ~/.config/hall-pass/diag.log, capped; see diag.ts.
 const diag = createDiag()
 
 /** Emit the permissionDecision JSON to stdout, log the diagnostic line, and exit. */
@@ -49,7 +49,7 @@ function emit(decision: HookDecision): never {
     case "ask":
       diag(`PROMPT ${decision.reason}`)
       process.stdout.write(JSON.stringify({
-        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: decision.message },
+        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: decision.message, ...(decision.advice && { additionalContext: decision.advice }) },
       }))
       process.exit(0)
     case "deny":
@@ -60,6 +60,8 @@ function emit(decision: HookDecision): never {
       process.exit(0)
     case "pass":
       diag(`PASS ${decision.reason}`)
+      // Advice with no decision: Claude Code still judges the command itself.
+      if (decision.advice) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: decision.advice } }))
       process.exit(0)
   }
 }
@@ -78,7 +80,7 @@ if (process.env.HALL_PASS === "off") {
 }
 let toolName: string
 let toolInput: Record<string, unknown>
-let hookEvent: string
+let hookEvent = ""
 let cwd: string | undefined
 let ctx: AuditContext
 try {
@@ -107,7 +109,9 @@ try {
   }
 } catch (e) {
   diag(`stdin-error: ${e}`)
-  process.exit(1)
+  // PostToolUse and Notification only record; anything else was asking for a decision.
+  if (hookEvent === "PostToolUse" || hookEvent === "Notification") process.exit(1)
+  emit(failed(e))
 }
 
 const command = (toolInput.command as string) ?? ""
@@ -115,10 +119,15 @@ diag(`tool=${toolName} cmd=${redactedStart(command, 80)} fields=${Object.keys(to
 
 // -- Load config, wire up debug/audit, decide, emit --
 
-const config = await loadConfig()
-const debug = createDebug(config)
-const audit = createAudit(config, ctx)
-const shfmtBin = findShfmt()
-
-const decision = await decide(toolName, toolInput, { config, shfmtBin, debug, audit, mode: ctx.mode, cwd, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS, metamaxPort: process.env.METAMAX_PORT })
+// Claude Code runs the command when a hook fails, so a fault in here is
+// answered with a question instead.
+let decision: HookDecision
+try {
+  const config = withRunningCopy(await loadConfig())
+  const debug = createDebug(config)
+  const audit = createAudit(config, ctx)
+  decision = await decide(toolName, toolInput, { config, shfmtBin: findShfmt(), debug, audit, mode: ctx.mode, cwd, metamaxHome: process.env.METAMAX_HOME, landingScripts: process.env.LANDING_SCRIPTS, metamaxPort: process.env.METAMAX_PORT })
+} catch (e) {
+  decision = failed(e)
+}
 emit(decision)

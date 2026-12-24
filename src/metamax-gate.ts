@@ -26,7 +26,7 @@
  * curl and wget.
  */
 
-import { extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
+import { extractCommandInfos, extractWordValue, readAst, type CommandInfo } from "./parser.ts"
 import { MAX_VARIANTS, possibleValues, substitute, type PossibleValues } from "./values.ts"
 
 export type GateVerdict = "write" | "unclear" | null
@@ -281,7 +281,7 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
 function parse(script: string, shfmtBin: string): unknown {
   const run = Bun.spawnSync([shfmtBin, "-ln", "bash", "--tojson"], { stdin: Buffer.from(script) })
   if (run.exitCode !== 0) return null
-  try { return JSON.parse(run.stdout.toString()) } catch { return null }
+  try { return readAst(run.stdout.toString()) } catch { return null }
 }
 
 /** One request a curl or wget line makes. */

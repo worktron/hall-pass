@@ -24,10 +24,10 @@
  * prompt to the user — the signal stats.ts joins against.
  */
 
-import { loadConfig } from "./config.ts"
+import { DEFAULT_CONFIG, loadConfig, withRunningCopy } from "./config.ts"
 import { createDebug } from "./debug.ts"
 import { createAudit, type AuditContext, type AuditLogger } from "./audit.ts"
-import { decide, findShfmt, reasonOf } from "./decide.ts"
+import { decide, failed, findShfmt, reasonOf, type HookDecision } from "./decide.ts"
 import { codexOutput, CODEX_TOOLS, type CodexEvent } from "./codex.ts"
 import { createDiag } from "./diag.ts"
 import { redactedStart } from "./redact.ts"
@@ -61,7 +61,8 @@ try {
   }
 } catch (e) {
   diag(`stdin-error: ${e}`)
-  process.exit(1)
+  process.stdout.write(JSON.stringify(codexOutput("PreToolUse", failed(e), DEFAULT_CONFIG)))
+  process.exit(0)
 }
 
 const command = (toolInput.command as string) ?? ""
@@ -78,22 +79,27 @@ if ((hookEvent !== "PreToolUse" && hookEvent !== "PermissionRequest") || !CODEX_
 }
 
 const event = hookEvent as CodexEvent
-const config = await loadConfig()
-const debug = createDebug(config)
-const audit = createAudit(config, ctx)
-const shfmtBin = findShfmt()
-
-const decision = await decide(toolName, toolInput, {
-  config,
-  shfmtBin,
-  debug,
-  audit: event === "PreToolUse" ? audit : silentAudit,
-  mode: ctx.mode,
-  cwd,
-  metamaxHome: process.env.METAMAX_HOME,
-  landingScripts: process.env.LANDING_SCRIPTS,
-  metamaxPort: process.env.METAMAX_PORT,
-})
+// Codex runs the command when a hook fails, so a fault in here is answered as a hard stop.
+let config = DEFAULT_CONFIG
+let audit = silentAudit
+let decision: HookDecision
+try {
+  config = withRunningCopy(await loadConfig())
+  audit = createAudit(config, ctx)
+  decision = await decide(toolName, toolInput, {
+    config,
+    shfmtBin: findShfmt(),
+    debug: createDebug(config),
+    audit: event === "PreToolUse" ? audit : silentAudit,
+    mode: ctx.mode,
+    cwd,
+    metamaxHome: process.env.METAMAX_HOME,
+    landingScripts: process.env.LANDING_SCRIPTS,
+    metamaxPort: process.env.METAMAX_PORT,
+  })
+} catch (e) {
+  decision = failed(e)
+}
 
 const output = codexOutput(event, decision, config)
 

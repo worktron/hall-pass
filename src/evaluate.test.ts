@@ -179,14 +179,17 @@ describe("rm reads a variable the same line set", () => {
     `S=${S}; if [ -d $S ]; then rm -rf $S; fi`,
     `S=${S}; for i in 1 2; do rm -rf $S; done`,
     `A=/tmp/a B=${S}; rm -rf $A $B`,
-    `S=${S}; rm -rf $S; $S/cat x`,
-    `S=${S}; rm -rf $S; mkdir -p $S; "$S"/cat x`,
   ]
   for (const line of allows) {
     test(`${JSON.stringify(line)} → allow`, async () => {
       expect(await judgeLine(line, repo)).toEqual(ALLOW)
     })
   }
+
+  test("a program run from such a folder is not the one its name says", async () => {
+    expect((await judgeLine(`S=${S}; rm -rf $S; $S/cat x`, repo)).decision).toBe("pass")
+    expect((await judgeLine(`S=${S}; rm -rf $S; mkdir -p $S; "$S"/cat x`, repo)).decision).toBe("pass")
+  })
 
   const asks: Array<[string, string]> = [
     ["reassigned later", `S=${S}; S=/Users/me; rm -rf $S`],

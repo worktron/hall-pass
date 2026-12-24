@@ -28,6 +28,7 @@ import { join } from "path"
 import { readAuditLog } from "./audit.ts"
 import { loadConfig } from "./config.ts"
 import { findShfmt } from "./decide.ts"
+import { printable } from "./printable.ts"
 import {
   askJev, buildReport, estimateTokens, extractItems, selectItems,
   JEV_MODEL, KINDS, PRICE_PER_INPUT_TOKEN, QUESTIONS_VERSION,
@@ -86,7 +87,7 @@ async function resolveKey(): Promise<string> {
 
 const money = (tokens: number) => `$${(tokens * PRICE_PER_INPUT_TOKEN).toFixed(2)}`
 const short = (s: string, n = 110) => {
-  const flat = s.replace(/\n/g, "⏎")
+  const flat = printable(s.replace(/\n/g, "⏎"))
   return flat.length > n ? flat.slice(0, n) + "…" : flat
 }
 const kinds = (k: Partial<Record<Kind, number>>) =>

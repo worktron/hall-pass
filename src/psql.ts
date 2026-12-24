@@ -128,6 +128,8 @@ export function isPsqlMetaCommandSafe(input: string): boolean {
   // Everything after the name, minus a bare verbose marker.
   const operand = rest.slice(cmd.length).replace(/^\+/, "").trim()
 
+  // Backquotes run a shell command, and a second backslash starts another meta-command.
+  if (/[`\\]/.test(operand)) return false
   if (BARE_ONLY_PSQL_META_COMMANDS.has(cmd)) return operand === ""
   return SAFE_PSQL_META_COMMANDS.has(cmd)
 }

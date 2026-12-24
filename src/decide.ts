@@ -11,21 +11,24 @@
 
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { extractCommandInfos, extractRedirects, extractPipeTargets } from "./parser.ts"
+import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, hidesCommand, readAst } from "./parser.ts"
+import { injectsCode, maySetEnv } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
-import { checkFilePath } from "./paths.ts"
+import { checkFilePath, checkNamedFiles } from "./paths.ts"
+import { unwrapCommand } from "./wrappers.ts"
 import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
 import { PIPE_SHELLS } from "./safelist.ts"
 import { ignoresPipedInput } from "./inspectors.ts"
-import { literalVariables } from "./vars.ts"
-import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
+import { literalVariables, writesUnnamed } from "./vars.ts"
+import { metamaxHomeOf, rootScope, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
 import { detectExfilDomain } from "./network.ts"
+import { ranBeside } from "./git.ts"
 import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { possibleValues, substitute, hasPlaceholder, MAX_VARIANTS, type PossibleValues } from "./values.ts"
@@ -40,10 +43,11 @@ export type HookDecision =
    * Claude Code prompts for these in every mode. Hosts without an "ask"
    * (Codex, see codex.ts) turn them into a deny.
    */
-  | { decision: "ask"; reason: string; message: string; hard?: boolean }
+  | { decision: "ask"; reason: string; message: string; hard?: boolean; advice?: string }
   /** Refused, in every mode and on every host: nobody is asked, and the agent is told why. Only for what no agent may do, whoever it asks (metamax-gate.ts). */
   | { decision: "deny"; reason: string; message: string }
-  | { decision: "pass"; reason: string }
+  /** `advice` is a nudge about a command that something else has to approve: the agent sees it, whoever decides. */
+  | { decision: "pass"; reason: string; advice?: string }
 
 /** The reason a decision gives. A nudge's is its suggestion, which is what the audit log records for it. */
 export function reasonOf(d: HookDecision): string {
@@ -127,8 +131,24 @@ export function findShfmt(): string {
     const fromPlugin = resolve(pluginRoot, "bin", "shfmt")
     if (existsSync(fromPlugin)) return fromPlugin
   }
-  // Fall back to PATH
-  return "shfmt"
+  // Never one from PATH: parser.ts reads the pinned version's tables, and a
+  // program that only calls itself shfmt could say a line holds anything.
+  return fromSrc
+}
+
+/** The tree of a line read as `language`; null when it is not that. Throws when shfmt is not there. */
+async function parseLine(command: string, language: "bash" | "zsh", shfmtBin: string): Promise<unknown> {
+  const run = Bun.spawn([shfmtBin, "-ln", language, "--tojson"], { stdin: new Response(command), stdout: "pipe", stderr: "pipe" })
+  const out = await new Response(run.stdout).text()
+  await run.exited
+  try { return run.exitCode === 0 ? readAst(out) : null } catch { return null }
+}
+
+/** The answer when hall-pass itself breaks: ask, since the host runs the command when a hook fails. */
+export function failed(error: unknown): HookDecision {
+  const what = error instanceof Error ? error.message : String(error)
+  const fix = existsSync(findShfmt()) ? "" : ` Its shfmt is missing: run "bun src/shfmt-install.ts" in ${resolve(import.meta.dir, "..")}.`
+  return hardStop("hall-pass failed", `hall-pass could not check this (${what.slice(0, 200)}).${fix}`)
 }
 
 /**
@@ -213,42 +233,21 @@ export async function decide(
 
   debug("bash", { command })
 
-  // Parse with shfmt
-  const proc = Bun.spawn([shfmtBin, "-ln", "bash", "--tojson"], {
-    stdin: new Response(command),
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const stdout = await new Response(proc.stdout).text()
-  await proc.exited
-
-  // Unparseable: this hook has no opinion to offer. The classifier reads
-  // the raw text and can still judge it, so in DEFER_MODES step aside.
-  if (proc.exitCode !== 0) {
-    debug("shfmt", "parse failed")
-    if (defer) return deferred("shfmt failed")
-    return prompt("shfmt failed", "Could not parse command")
-  }
-
-  let ast: unknown
-  try {
-    ast = JSON.parse(stdout)
-  } catch {
-    debug("shfmt", "JSON parse failed")
-    if (defer) return deferred("shfmt json failed")
-    return prompt("shfmt json failed", "Could not parse command")
-  }
+  // Claude Code runs commands in zsh: a line bash cannot read is read as zsh.
+  // The rules were written for bash, so such a line can be stopped, never allowed.
+  const inBash = await parseLine(command, "bash", shfmtBin)
+  const ast = inBash ?? (await parseLine(command, "zsh", shfmtBin))
 
   // -- Refusals, ahead of every check that asks: a yes to that question would run the whole line --
 
-  const gate = gateWrite(ast, command, { shfmtBin, port: deps.metamaxPort })
+  const gate = ast === null ? null : gateWrite(ast, command, { shfmtBin, port: deps.metamaxPort })
   if (gate === "write") {
     debug("metamax-gate", gate)
     audit.log({ tool: "Bash", input: command, decision: "block", reason: GATE_REASON, layer: "metamax-gate" })
     return refuse(GATE_REASON, GATE_MESSAGE)
   }
 
-  // -- Pre-parse checks (on raw command string) --
+  // -- Checks on the raw text, which hold for a line nobody can parse too --
 
   const secret = detectSecret(command)
   if (secret) {
@@ -262,6 +261,14 @@ export async function decide(
     debug("exfil", { domain: exfilDomain })
     audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `exfil: ${exfilDomain}`, layer: "network" })
     return hardStop(`exfil: ${exfilDomain}`, `Command targets known data-exfiltration service "${exfilDomain}"`)
+  }
+
+  // Unparseable: this hook has no opinion to offer. The classifier reads
+  // the raw text and can still judge it, so in DEFER_MODES step aside.
+  if (ast === null) {
+    debug("shfmt", "parse failed")
+    if (defer) return deferred("shfmt failed")
+    return prompt("shfmt failed", "Could not parse command")
   }
 
   // -- Extract commands and AST-level data --
@@ -322,13 +329,25 @@ export async function decide(
     }
   }
 
+  // Variables that load code, however the line sets them: export, declare, a plain assignment.
+  const assigns = extractAllAssigns(ast, known)
+  // The walk over the line may miss a command in what only zsh reads.
+  const runsUnseen = inBash === null || hidesCommand(ast, command, assigns)
+  const gitMoved = assigns.some(({ name }) => name === "GIT_DIR" || name === "GIT_WORK_TREE")
+  for (const { name, value } of assigns) {
+    if (injectsCode(name, value)) {
+      audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `dangerous env: ${name}`, layer: "evaluate" })
+      return hardStop(`dangerous env: ${name}`, `Sets dangerous variable "${name}"`)
+    }
+  }
+
   // Redirects against protected paths, as written and with each value
   // their variables could hold.
   for (const redir of redirects) {
     const op = redir.op === "write" ? ("write" as const) : ("read" as const)
     const expanded = redir.kind ? [] : substitute(redir.path, values)
-    for (const path of new Set([redir.path, ...expanded])) {
-      const decision = checkFilePath(path, op, config)
+    for (const path of [redir.path, ...expanded]) {
+      const decision = redir.kind ? checkFilePath(path, op, config) : checkNamedFiles(path, op, config, scope)
       if (!decision.allowed) {
         debug("redirect-block", { path, op, reason: decision.reason })
         audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `redirect ${decision.reason}`, layer: "paths" })
@@ -358,39 +377,56 @@ export async function decide(
     return prompt(unreadable.reason, unreadable.message)
   }
 
+  const advised = (d: HookDecision): HookDecision => (suggestion && (d.decision === "ask" || d.decision === "pass") ? { ...d, advice: suggestion } : d)
+
+  /** A command nobody here knows: step aside and let Claude Code decide. */
+  const unknownCommands = (): HookDecision => {
+    audit.log({ tool: "Bash", input: command, decision: "pass", reason: "unknown commands in pipeline", layer: "evaluate" })
+    return pass("pipeline contains unknown commands")
+  }
+
   // No commands found (e.g., bare variable assignment) — safe
   if (commandInfos.length === 0) {
     const held = settleUnreadable()
     if (held) return held
+    if (runsUnseen) return unknownCommands()
     audit.log({ tool: "Bash", input: command, decision: "allow", reason: "no commands", layer: "safelist" })
     return allow("no commands (variable assignment)")
   }
 
   // -- Per-command evaluation --
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
+  ctx.gitMoved = gitMoved
+  ctx.allWorked = stopsAtFailure(ast)
+  ctx.startupFile.maySet = maySetEnv(command, commandInfos, assigns)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
-  let hasPass = false
-  let handedOver: string | null = null   // first judgment-call prompt deferred to the classifier
+  const writesAny = writesUnnamed(ast, undefined, landingEvals)
+  let hasPass = runsUnseen
+  let handedOver: { reason: string; message: string } | null = null   // first judgment-call prompt deferred to the classifier
   let granted: string | null = null      // first allow a config setting gave (EvalResult.grant)
   for (const cmdInfo of commandInfos) {
+    ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
+    const ways = waysToRead(cmdInfo, values, scope)
+    // An `eval` may have given the variable another value than the line's own.
+    if (writesAny) ways.push(unwrapCommand(cmdInfo, scope).args)
+    ctx.earlier = strictCtx.earlier = [...ctx.earlier, ways, ...ranBeside(ctx.ranInside, [...ways, cmdInfo.args, unwrapCommand(cmdInfo, scope).args])]
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })
 
-    if (result.decision === "feedback") {
-      if (!suggestion) { suggestion = result.suggestion; suggestionLayer = "evaluate" }
-      continue
-    }
+    const advice = result.decision === "feedback" ? result.suggestion : result.decision === "allow" ? undefined : result.advice
+    if (advice && !suggestion) { suggestion = advice; suggestionLayer = "evaluate" }
+    if (result.decision === "feedback") continue
 
     if (result.decision === "prompt") {
-      if (defer && !result.hard) {
+      if (!result.hard) {
         debug("defer", { name: cmdInfo.name, reason: result.reason })
-        handedOver ??= result.reason
+        handedOver ??= { reason: result.reason, message: result.message }
         continue   // a later command may still be a hard stop
       }
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: result.reason, layer: "evaluate" })
-      return result.hard ? hardStop(result.reason, result.message) : prompt(result.reason, result.message)
+      return hardStop(result.reason, result.message)
     }
 
     if (result.decision === "pass") {
@@ -400,23 +436,29 @@ export async function decide(
     if (result.decision === "allow" && result.grant) granted ??= result.reason
   }
 
-  // Precedence once every command has been seen: a deferred judgment call
-  // outranks a nudge (the nudge would be an allow, and the classifier has
-  // to see the command); a nudge outranks an unknown command, as before.
-  if (handedOver) return deferred(handedOver)
+  // Asked once the whole line is read: a loop runs a shell again after what follows it.
+  if (ctx.startupFile.maySet && ctx.startupFile.shell) {
+    audit.log({ tool: "Bash", input: command, decision: "prompt", reason: "dangerous env: ENV", layer: "evaluate" })
+    return hardStop("dangerous env: ENV", `Sets "ENV", a file an interactive "${ctx.startupFile.shell}" runs first`)
+  }
+
+  // Precedence once every command has been seen: a judgment call, then an
+  // unknown command, then a nudge, which is an allow with advice attached and
+  // so speaks only for a line with nothing else to answer.
+  if (handedOver) {
+    if (defer) return advised(deferred(handedOver.reason))
+    audit.log({ tool: "Bash", input: command, decision: "prompt", reason: handedOver.reason, layer: "evaluate" })
+    return advised(prompt(handedOver.reason, handedOver.message))
+  }
   const held = settleUnreadable()
   if (held) return held
 
-  if (suggestion) {
+  if (suggestion && !hasPass) {
     audit.log({ tool: "Bash", input: command, decision: "feedback", reason: suggestion, layer: suggestionLayer })
     return feedback(suggestion)
   }
 
-  // If any command was unknown (pass), step aside — let Claude Code decide
-  if (hasPass) {
-    audit.log({ tool: "Bash", input: command, decision: "pass", reason: "unknown commands in pipeline", layer: "evaluate" })
-    return pass("pipeline contains unknown commands")
-  }
+  if (hasPass) return advised(unknownCommands())
 
   const reason = granted ?? "all commands safe"
   audit.log({ tool: "Bash", input: command, decision: "allow", reason, layer: "evaluate" })
@@ -439,7 +481,7 @@ function evaluateWithValues(cmdInfo: CommandInfo, values: PossibleValues, ctx: E
   if (variants.length === 0) return strictCtx.evaluate(cmdInfo)
 
   const asWritten = ctx.evaluate(cmdInfo)
-  if (asWritten.decision === "prompt") return asWritten
+  if (asWritten.decision === "prompt" && asWritten.hard) return asWritten
   let judgment: EvalResult | null = null
   for (const variant of variants) {
     const result = strictCtx.evaluate(variant)
@@ -449,7 +491,15 @@ function evaluateWithValues(cmdInfo: CommandInfo, values: PossibleValues, ctx: E
     if (result.hard) return result
     if (result.unreadable && judgment?.decision !== "prompt") judgment = result
   }
-  return judgment ?? asWritten
+  return asWritten.decision === "prompt" ? asWritten : judgment ?? asWritten
+}
+
+/** The words a command could have, without a wrapper in front: with each value its variables could hold, or as written. */
+function waysToRead(cmdInfo: CommandInfo, values: PossibleValues, scope: Scope): string[][] {
+  const variants = commandVariants(cmdInfo, values)
+  const ways = (variants.length > 0 ? variants : [cmdInfo]).map((c) => unwrapCommand(c, scope).args)
+  // A value with a space in it is one word in quotes, and several without.
+  return variants.length > 0 ? ways.flatMap((words) => (words.some((word) => /\s/.test(word)) ? [words, words.flatMap((word) => word.trim().split(/\s+/))] : [words])) : ways
 }
 
 /** The command with its variables replaced by candidate values; empty when none of its words change. */

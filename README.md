@@ -22,6 +22,13 @@ This correctly handles:
 - Subshells and command substitution: `echo $(whoami)`
 - Redirects: `bun run build 2>&1`
 - Nested commands: `echo $(cat $(find . -name foo))`
+- Scripts inside a command: `bash -c '…'`, `eval '…'`, `env -S '…'`, `npx -c '…'`, `git rebase --exec '…'`, with their redirects and pipes
+
+Every command on a line is judged, and the strictest answer wins: a judgment call or a nudge about one command never hides a hard stop in another. The checks for keys and for upload sites read the raw text first, so they hold for a line nobody can parse. Claude Code runs commands in zsh, so a line bash cannot read is read as zsh: a hard stop in it still stops, and anything else in it is left to review, never allowed.
+
+A command is trusted for its name only when the name finds the program a package manager or the system installed. `./cat`, `/tmp/x/grep` and any other program in a folder nothing installs into is an unknown command; a project's own `bin/` and `node_modules/.bin` count as installed. A tool that runs another command (`xargs`, `find -exec`, `timeout`, `env`, `mise exec`) is judged by the command it runs; `bunx` and `npx` are allowed whatever package they run.
+
+If hall-pass itself fails (an unreadable input, its parser missing), it asks, and under Codex refuses, saying what went wrong.
 
 Two commands are judged by their operands rather than their name. `rm` is auto-approved when every target is a literal path strictly inside a throwaway root (the OS temp directory, `$TMPDIR`, `/tmp`, `/var/folders`, or a `scratchpad` directory) with no `..` segment: `rm /tmp/edit.py`, `rm -rf $TMPDIR/build`, `rm -f <scratchpad>/dbg.test.ts`. A variable the line sets to a fixed path is read as that path (see below), so `S=<scratchpad>/mt2; rm -rf $S; mkdir -p $S` passes. A target anywhere else, a bare `rm -rf`, a root itself (`rm -rf /tmp`), a glob, any other variable, or a symlink that points out of the root keeps the prompt. `bash <file>` (`sh`, `zsh`) is auto-approved when the file is a regular file tracked by its repository, reached by a path with no `..`: `bash scripts/ship-gates.sh` from a checkout is the same act as `./scripts/ship-gates.sh`. A relative path is judged by the repository the command runs in, a full path by the repository that holds the file, wherever the command runs, and a leading `$METAMAX_HOME` reads as the hook's own value unless the line can set it, so `bash "$METAMAX_HOME/scripts/review-branch.sh"` from any project is metamax's tracked script. An untracked file, a file no repository tracks, a tracked symlink out of the tree, `-c`, and a script on stdin (`bash -`, a heredoc, `curl … | bash`) keep the prompt. So do metamax's scripts that push, merge or open a pull request (`push-branch.sh`, `merge-pr.sh`, `run-land-main.sh`, `land-and-wait.sh`, `land-local.sh`, `land-remote.sh`, `push-staging.sh`, `open-pr.ts`, `land-main.sh`, `land-slot.sh`, `release.sh`), by any runner including `bun`, matched by file name in any repository: publishing waits for the user's yes, and auto mode's reviewer reads the conversation. Both rules follow the line's own moves. A relative path has to pass from every directory the line could be standing in: where it starts plus each `cd` or `pushd` target, so `cd ~/proj && rm -rf src` from a scratchpad prompts and `cd /tmp/x && bash scripts/y.sh` is judged by `/tmp/x/scripts/y.sh`. A line that is one `cd /dir && …` chain runs only in `/dir`, so `cd <scratchpad> && rm -rf out` passes from anywhere. A `cd` hall-pass cannot place (a variable it cannot resolve, a relative path, `-`, `popd`) and `find -execdir` leave relative paths unplaced, and they prompt. `$TMPDIR` is read as the hook's own only when nothing on the line can set it (`TMPDIR=…`, `export`, `read`, a prefix assignment). `bash -c '…'` and `eval '…'` scripts start where the line is and add their own moves.
 
@@ -57,7 +64,9 @@ Git commands get deeper inspection of subcommands and flags. Safe operations are
 | `git checkout <branch>`, `switch` | `git branch -D` |
 | `git merge`, `cherry-pick`, `revert` | `git push origin main` (protected branches) |
 
-A push to a protected branch name (`main`, `staging`, …) is judged by where it goes. A remote whose URL is a local path, or a repository under a temp or scratchpad directory, is a throwaway and the push passes; a GitHub (or any network) remote keeps the stop. `-C` and `HEAD:main` forms are read the same way, and a push hall-pass cannot place (no cwd, `git -C $DIR`) keeps the stop.
+A push to a protected branch name (`main`, `staging`, …) is judged by where it goes. A remote whose URL is a local path is a throwaway and the push passes; a GitHub (or any network) remote keeps the stop, from a copy in a temp folder too, because such a copy can still point at the real repository. `git -C <dir>` and `cd <dir> && …` say which repository it is, and a push hall-pass cannot place (no cwd, `git -C $DIR`, a `cd` that may have failed) keeps the stop. Every form that reaches the branch counts: `HEAD:main`, `refs/heads/main`, `+main`, a wildcard, `--all`, `--mirror`, and a plain `git push` or `git push origin HEAD` while standing on it, a `git switch main` earlier on the line included. When hall-pass cannot tell which branch a push that names none stands on, it is a judgment call.
+
+A git setting that names a program (`core.pager`, `core.sshCommand`, `alias.*`, `filter.*`, `hook.*`, …) is a hard stop however it is set: `-c`, `--config-env`, `git config`, `clone -c`, a `GIT_*` variable. Turning one off, or naming `cat`, `less`, `more` or `true`, is fine. A setting hall-pass does not know is a judgment call.
 
 `core.hooksPath` is the one executable config key with an allowance: the repository's own hook directory. `git -c core.hooksPath=scripts/git-hooks commit` and `git config core.hooksPath scripts/git-hooks` pass when the value is a relative path inside the repository that exists and is either `scripts/git-hooks` or the directory the repository's `metamax.json` `worktreeSetup` sets. An absolute path, a path that escapes the repository, a directory that does not exist, or a `--global` write still stops.
 
@@ -80,15 +89,21 @@ Database clients (`psql`, `mysql`, `sqlite3`) get SQL-level inspection using [pg
 | `psql -c "WITH cte AS (...) SELECT ..."` | `psql -c "INSERT INTO ..."` |
 | | `psql` (interactive session, no `-c`) |
 
+A `SELECT` that calls a function is auto-approved only when the function is known to do nothing but read; any other is a judgment call, since a function can write a file or change a setting. An option, a dot command, a backslash command or a `PRAGMA` that runs a program, writes a file or changes the database is judged as what it does.
+
 ### Layer 4: File path protection
 
-Blocks Write/Edit tool calls and Bash commands that target sensitive files. Even safe commands like `cat` can't read protected files.
+Blocks Write/Edit tool calls and Bash commands that target sensitive files. Even safe commands like `cat` can't read protected files. The words of every command are checked, not only those of the usual file commands: `grep`, `sed`, `base64`, `tar`, `rsync`, `curl -T` and a program hall-pass does not know. A word is read as the shell and the disk will: relative to the folder the line is in, braces and wildcards expanded, letter case ignored, links followed. Words that are text (`echo`, a commit message, the pattern `grep` looks for) are not paths.
 
 Default protected paths (always active):
-- `**/.env`, `**/.env.*` — environment files
 - `**/credentials*`, `**/secret*` — credential files. A source code file git tracks (`bin/secrets.ts`, `pkg/credentials.go`) is code that handles secrets, not a place they are kept, so these two skip it; an untracked one such as a gitignored `secrets.py` stays protected. Listing either pattern in your own config protects every match again.
 - `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**` — key directories
 - `**/*.pem`, `**/*id_rsa*` — key files
+
+Default read-only paths (reading is allowed, every write and delete stops):
+- `**/.env`, `**/.env.*` — environment files. Agents read them to run a project; list them under `protected` in your config to stop that too.
+- `**/.hall-pass`, `~/.config/hall-pass/**` and the folder the hook runs from — hall-pass's own rules, log and code
+- `**/.git/config`, `**/.git/hooks/**`, `~/.gitconfig`, `~/.config/git/**` — git settings that can run a program. `git config` is judged by Layer 2 instead.
 
 Reading a file directly in `~/.ssh` that holds no key is allowed: `*.pub`, `known_hosts*`, `config` and `*.config`, unless it is a symlink. Every write to one still stops, `ssh-keygen -R` included, and so does reading `authorized_keys` or a private key. Listing `~/.ssh/**` in your own config protects every file there again.
 
@@ -127,13 +142,13 @@ The audit log from a month of real use said it plainly: in auto mode, a hall-pas
 
 So hall-pass is mode-aware. In `auto` mode, `plan` mode (which runs shell commands through the same classifier while Claude Code's `useAutoModeDuringPlan` setting is on, its default), and `bypassPermissions` (the user saying "don't ask"), it hands judgment calls to the classifier — it answers nothing, and Claude Code proceeds through its own review. It still answers `ask` for the **hard stops**, in every mode:
 
-- reads, writes, or redirects to protected paths (`~/.ssh`, `.env`, `*.pem`, …), except the reads and copies in Layer 4
+- reads of protected paths (`~/.ssh`, `*.pem`, …), and writes, deletes or redirects to those and to read-only ones (`.env`, hall-pass's own files, …), except the reads and copies in Layer 4
 - a hardcoded secret in a command or in file content
 - a known data-exfiltration domain
-- piping downloaded content into a shell (`curl … | bash`). A shell that does not run what the pipe sends is judged like the same command without a pipe: `… | bash -n` checks syntax, `… | bash ./script.sh` runs that file, when it is there
-- code-injecting environment variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, …)
+- piping downloaded content into a shell (`curl … | bash`), however the shell is started (`| (bash)`, `| sudo bash`, `| source /dev/stdin`). A shell that does not run what the pipe sends is judged like the same command without a pipe: `… | bash -n` checks syntax, `… | bash ./script.sh` runs that file, when it is there
+- code-injecting environment variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, …), and ones that name a program (`GIT_SSH_COMMAND`, `PAGER`, `PSQLRC`, …) unless it is `cat`, `less`, `more` or `true`
 - git config keys that execute commands (`core.hooksPath`, …), except `core.hooksPath` set to the repository's own hook directory (see Layer 2)
-- `git push` to a protected branch (`main`, `staging`, …) of a network remote — the classifier approves pushes to any branch of the working repo, and a human checkpoint before those branches is the whole point of listing them. A local-path remote or a throwaway repository under a temp directory is not protected (see Layer 2)
+- `git push` to a protected branch (`main`, `staging`, …) of a network remote — the classifier approves pushes to any branch of the working repo, and a human checkpoint before those branches is the whole point of listing them. A local-path remote is not protected (see Layer 2)
 
 One thing is **refused** instead of asked about, in every mode and under Codex too: writing metamax's permission gate, `PUT /api/settings/gate` on its node (port 6201 or `METAMAX_PORT`, by any host name). That setting decides whether hall-pass reviews the threads metamax starts afterwards, so only the user changes it, in metamax's Settings. `curl` and `wget` are read as the shell will run them: flags in any order, variables, arrays and function arguments, a wrapper, a `bash -c` or `eval` script, any body. Reading the gate, metamax's other routes and a scratch metamax on another port are unaffected, and a write whose path or method nobody can read is a judgment call. A program that builds the request in its own code (`bun -e`, `python -c`, a script file) and a `curl -K` or `wget -i` file are not read (see `src/metamax-gate.ts`).
 
@@ -177,7 +192,7 @@ bun install
 bun run setup
 ```
 
-This downloads [shfmt](https://github.com/mvdan/sh) (used to parse Bash commands), registers hooks for Bash, Write, and Edit tools in `~/.claude/settings.json`, and sets up non-Bash tool permissions (Read, Glob, Grep, WebFetch, WebSearch).
+This downloads [shfmt](https://github.com/mvdan/sh) (used to parse Bash commands, a fixed version whose SHA-256 is checked before it runs; a shfmt on your PATH is never used), registers hooks for Bash, Write, and Edit tools in `~/.claude/settings.json`, and sets up non-Bash tool permissions (Read, Glob, Grep, WebFetch, WebSearch).
 
 Setup also runs `bun link`, which puts the `hall-pass` command on your PATH (in bun's global bin directory), pointing at this checkout.
 
@@ -246,8 +261,7 @@ enabled = true
 # Log file path (default: ~/.config/hall-pass/audit.jsonl)
 path = "~/.config/hall-pass/audit.jsonl"
 # Days of rotated archives to keep; older ones are deleted at each rotation
-# (0, or a value that is not a whole number, keeps all). Global config only: a
-# repository's .hall-pass cannot set it, and a log it moves is never pruned.
+# (0, or a value that is not a whole number, keeps all).
 keep_days = 60
 
 [classifier]
@@ -272,7 +286,11 @@ readable_vaults = ["Example agents"]
 enabled = true
 ```
 
-User config values **extend** built-in defaults — they never replace them.
+User config values **extend** built-in defaults — they never replace them. A value of the wrong kind (a number where a list belongs) is ignored.
+
+### A repository's own rules
+
+A `.hall-pass` file at the top of a repository, in the same format, can only add protection there: `[paths]` (`protected`, `read_only`, `no_delete`) and `[git] protected_branches`. Everything else in it is ignored. A repository you cloned does not get to say which scripts run unasked, which commands are safe, which secrets may be read, or whether the audit log is kept; put those in the global config.
 
 ### Reading 1Password secrets
 
@@ -352,6 +370,8 @@ Input from Claude Code: { tool_name, tool_input }
                |
                Writes metamax's permission gate? → refuse, in every mode
                |
+               Holds a key, or names an upload site? → prompt
+               |
                For each command invocation:
                |
                +-- Path args match protected files? → prompt
@@ -385,14 +405,16 @@ src/
                  auto-mode deferral (DEFER_MODES)
   metamax-gate.ts  Refuses a curl or wget that writes metamax's permission gate
   patch.ts       apply_patch parser + path/secret checks over each file
-  diag.ts        Diagnostic log shared by the entry points
+  diag.ts        Diagnostic log shared by the entry points (~/.config/hall-pass/diag.log)
   parser.ts      AST walker — extracts command names from shfmt JSON
   safelist.ts    Safe commands, inspected commands, DB clients
+  injection.ts   Says whether a variable set to a value loads or runs code
   git.ts         Git subcommand + flag safety checker
   sql.ts         SQL statement read-only checker
   config.ts      TOML config loading with defaults and merging
   paths.ts       File path protection with glob matching
   debug.ts       Debug logging to stderr
+  printable.ts   Logged text without control characters, for the terminal reports
   audit.ts       Audit logging to JSON Lines file
   stats.ts       Audit log report (bun run stats)
   weekly.ts      This week against last week (bun run stats --weekly)

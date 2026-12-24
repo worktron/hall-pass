@@ -4,7 +4,7 @@
  * Two git rules need more than the command line: setting `core.hooksPath`
  * (a hard stop, unless the value is the repo's own hook directory) and a
  * push to a protected branch (a hard stop, unless the remote is a local
- * path or the repository is a throwaway under a temp directory). Both need
+ * path, wherever the repository itself is). Both need
  * the repository's top level, its remotes, and its `metamax.json`. Every
  * lookup here is best-effort and returns null on failure; the caller keeps
  * the conservative rule when it learns nothing.
@@ -82,8 +82,8 @@ function scratchRoots(): string[] {
 
 /**
  * True when `dir` is under a temp directory (the OS tmpdir, /tmp, macOS's
- * /var/folders) or has a `scratchpad` segment: a repository there is a
- * throwaway, never the one whose main branch needs a human checkpoint.
+ * /var/folders) or has a `scratchpad` segment: files there are throwaway.
+ * A push from a repository there still goes where its remote says.
  */
 export function isScratchDir(dir: string): boolean {
   const target = canonical(dir)

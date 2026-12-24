@@ -18,6 +18,7 @@
 
 import { loadConfig } from "./config.ts"
 import { readAuditLog, type AuditEntry } from "./audit.ts"
+import { printable } from "./printable.ts"
 import { formatWeekly, makeUnknownReplay, weeklyReport } from "./weekly.ts"
 
 const GAP_MIN_SAMPLES = 3
@@ -108,7 +109,7 @@ for (const d of interjections) {
 if (interjections.length > 0) {
   console.log("\nInterjections (prompt/feedback) by permission mode:")
   for (const [mode, count] of [...byMode.entries()].sort((a, b) => b[1] - a[1])) {
-    console.log(`  ${mode.padEnd(18)} ${String(count).padStart(6)}`)
+    console.log(`  ${printable(mode).padEnd(18)} ${String(count).padStart(6)}`)
   }
 }
 
@@ -138,7 +139,7 @@ if (joinable.length === 0) {
   for (const [reason, s] of rows) {
     const rate = ((s.approved / s.total) * 100).toFixed(0)
     console.log(
-      `  ${String(s.approved).padStart(4)}/${String(s.total).padEnd(4)} approved (${rate.padStart(3)}%)  ${reason}`,
+      `  ${String(s.approved).padStart(4)}/${String(s.total).padEnd(4)} approved (${rate.padStart(3)}%)  ${printable(reason)}`,
     )
   }
 
@@ -146,7 +147,7 @@ if (joinable.length === 0) {
   if (gaps.length > 0) {
     console.log(`\nSafelist gap candidates (always approved, ≥${GAP_MIN_SAMPLES} samples):`)
     for (const [reason, s] of gaps) {
-      console.log(`  ${reason} (${s.total}/${s.total})`)
+      console.log(`  ${printable(reason)} (${s.total}/${s.total})`)
     }
   }
 }
@@ -166,7 +167,7 @@ if (deferred.length > 0) {
   }
   console.log(`\nDeferred to the classifier (${deferred.length}; would have prompted in Manual mode — "ran" = the classifier let it through):`)
   for (const [reason, s] of [...byOriginal.entries()].sort((a, b) => b[1].total - a[1].total)) {
-    console.log(`  ${String(s.approved).padStart(4)}/${String(s.total).padEnd(4)} ran   ${reason}`)
+    console.log(`  ${String(s.approved).padStart(4)}/${String(s.total).padEnd(4)} ran   ${printable(reason)}`)
   }
 }
 

@@ -442,14 +442,18 @@ describe("push to a protected branch name — protected is decided from the remo
     ["git push -u origin main", "-u to a local origin", () => localRepo],
     ["git push --force origin main", "force to a local origin", () => localRepo],
     ["git push -o ci.skip origin main", "a push option before the remote", () => localRepo],
-    ["git push origin main", "a GitHub origin, but the repository is under a temp directory", () => tmpGhRepo],
-    ["git push origin main", "from a subdirectory of the temp repository", () => resolve(tmpGhRepo, ".git")],
   ]
   for (const [cmd, why, cwd] of passes) {
     test(`passes: ${cmd} (${why})`, () => {
       expect(checkGitCommand(cmd, undefined, undefined, { cwd: cwd() })).toEqual({ safe: true })
     })
   }
+
+  test("stops: a GitHub origin, though the repository is under a temp directory", () => {
+    for (const cwd of [tmpGhRepo, resolve(tmpGhRepo, ".git")]) {
+      expect(checkGitCommand("git push origin main", undefined, undefined, { cwd })).toMatchObject({ safe: false, hard: true })
+    }
+  })
 
   test("-C names the local repository from elsewhere", () => {
     expect(checkGitCommand(`git -C ${localRepo} push origin main`, undefined, undefined, { cwd: ghRepo }).safe).toBe(true)

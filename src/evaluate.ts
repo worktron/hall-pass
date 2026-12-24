@@ -20,11 +20,12 @@ import { basename, dirname, resolve, isAbsolute } from "path"
 import { lstatSync, statSync } from "fs"
 import type { CommandInfo } from "./parser.ts"
 import { expandTilde, type HallPassConfig } from "./config.ts"
-import { isInsideScratchDir, gitTracksFile } from "./repo.ts"
-import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, INJECTION_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
-import { INSPECTORS, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
+import { isInsideScratchDir, isScratchDir, gitTracksFile } from "./repo.ts"
+import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
+import { INSPECTORS, named, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { isPathAwareCommand, checkCommandPaths, checkFilePath, type PathDecision } from "./paths.ts"
+import { isPathAwareCommand, checkCommandPaths, checkEveryWord, checkFilePath, checkNamedFiles, type PathDecision } from "./paths.ts"
+import { injectsCode, isInteractive } from "./injection.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, landingsIn, type Scope } from "./places.ts"
 import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
@@ -48,9 +49,10 @@ export type EvalResult =
    * `unreadable` marks the judgment call strictPlaceholders adds: a protected
    * check met a value nobody can read.
    */
-  | { decision: "prompt"; reason: string; message: string; hard?: boolean; unreadable?: boolean }
+  | { decision: "prompt"; reason: string; message: string; hard?: boolean; unreadable?: boolean; advice?: string }
   /** `form` marks a command hall-pass knows, in a form it does not allow (`tmux kill-server`): a variable that could make an allowed line one of these makes it unknown (decide.ts). */
-  | { decision: "pass"; reason: string; form?: boolean }
+  | { decision: "pass"; reason: string; form?: boolean; advice?: string }
+  /** `advice` above is the same suggestion, on a command that something else has to approve. */
   | { decision: "feedback"; suggestion: string }
 
 export interface EvalContext {
@@ -69,6 +71,12 @@ export interface EvalContext {
    */
   scope: Scope
   pipelineCommands: CommandInfo[]
+  /** The commands before this one, each as the words it could have; git reads the branch they leave the line on. */
+  earlier: string[][][]
+  /** Each of those has worked by the time this one runs (stopsAtFailure). */
+  allWorked?: boolean
+  /** The git commands run by or inside the current one (`bash -c`, `env`), each beside nothing at all: it may not have worked. */
+  ranInside: string[][][]
   /**
    * Set when the words have had every value the line can pin down substituted
    * in (decide.ts). A `$` left in a word a protected check reads (a path
@@ -78,9 +86,13 @@ export interface EvalContext {
   strictPlaceholders?: boolean
   /** Set inside a `bash -c` or `eval` script: its variables' values were not worked out, so no value check follows the rule that reads one. */
   nested?: boolean
+  /** The line sets GIT_DIR or GIT_WORK_TREE, so a git command may be about any repository. */
+  gitMoved?: boolean
+  /** Whether the line may set ENV, and the interactive shell on it that would run the file ENV names. Shared with the scripts inside it. */
+  startupFile: { maySet: boolean; shell?: string }
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
-  within: (scope: Scope) => EvalContext
+  within: (scope: Scope, commands?: CommandInfo[]) => EvalContext
 }
 
 /**
@@ -112,20 +124,24 @@ export function createEvalContext(
     cwd,
     scope,
     pipelineCommands,
+    earlier: [],
+    ranInside: [],
+    startupFile: { maySet: false },
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
-    within: (inner) => scopedContext(ctx, inner),
+    within: (inner, commands) => scopedContext(ctx, inner, commands),
   }
 
   return ctx
 }
 
-function scopedContext(outer: EvalContext, scope: Scope): EvalContext {
+function scopedContext(outer: EvalContext, scope: Scope, commands: CommandInfo[] = []): EvalContext {
   const ctx: EvalContext = {
     ...outer,
     scope,
+    pipelineCommands: [...outer.pipelineCommands, ...commands],
     nested: true,
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
-    within: (inner) => scopedContext(ctx, inner),
+    within: (inner, more) => scopedContext(ctx, inner, more),
   }
   return ctx
 }
@@ -161,40 +177,57 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
   // 1b. A shell a wrapper hands piped input to (`curl … | heavy-run.sh bash`)
   //     runs it as code: the same hard stop decide.ts gives `curl … | bash`,
   //     which reads the pipe target's own name and so sees only the wrapper.
-  if (cmdInfo !== rawCmdInfo && cmdInfo.stdinFromPipe && PIPE_SHELLS.has(name) && !ignoresPipedInput(cmdInfo, ctx.scope)) {
-    return { decision: "prompt", reason: `pipe to ${name}`, message: `Piping into "${name}" executes arbitrary piped content as code`, hard: true }
-  }
+  if (cmdInfo.stdinFromPipe && runsItsInput(cmdInfo) && !ignoresPipedInput(cmdInfo, ctx.scope)) return pipedInto(name)
 
   // 2. Check env var assignments for dangerous variables
   for (const assign of cmdInfo.assigns) {
     // In front of `read`, IFS changes only how that one read splits its input.
     if (assign.name === "IFS" && name === "read" && cmdInfo.path === undefined) continue
-    if (DANGEROUS_ENV_VARS.has(assign.name)) {
+    const loadsCode = injectsCode(assign.name, assign.value)
+    if (loadsCode || DANGEROUS_ENV_VARS.has(assign.name)) {
       return {
         decision: "prompt",
         reason: `dangerous env: ${assign.name}`,
         message: `Sets dangerous variable "${assign.name}"`,
-        hard: INJECTION_ENV_VARS.has(assign.name),
+        hard: loadsCode,
       }
     }
   }
 
-  // 3. Per-command feedback rules
-  const feedback = checkCommandFeedback(cmdInfo, ctx.pipelineCommands)
-  if (feedback) {
-    return { decision: "feedback", suggestion: feedback }
-  }
-
-  // 4. Path checking (only for commands whose positional args are file paths)
+  // 3. Path checking (only for commands whose positional args are file paths)
   if (isPathAwareCommand(name)) {
-    let pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders)
+    let pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders, ctx.scope)
     // cp only reads its source: `cp .env /tmp/x.backup` is the read `cat .env` is.
     if (!pathDecision.allowed && name === "cp") pathDecision = copyToThrowaway(cmdInfo, ctx) ?? pathDecision
     if (!pathDecision.allowed) {
       return { decision: "prompt", reason: `path-blocked: ${name} ${pathDecision.reason}`, message: `"${name}" targets ${pathDecision.reason}`, hard: true }
     }
     if (pathDecision.unknown) onUnknownPath(pathDecision.unknown)
+  } else {
+    const pathDecision = checkEveryWord(cmdInfo, ctx.config, ctx.scope)
+    if (!pathDecision.allowed) {
+      return { decision: "prompt", reason: `path-blocked: ${name} ${pathDecision.reason}`, message: `"${name}" is given ${pathDecision.reason}`, hard: true }
+    }
   }
+
+  // 4. Per-command feedback rules
+  const feedback = checkCommandFeedback(cmdInfo, ctx.pipelineCommands)
+  if (feedback) {
+    // Advice, not approval: the code it advises on is still judged.
+    const judged = INSPECTORS[name]?.(cmdInfo, ctx)
+    if (judged?.decision === "prompt" || judged?.decision === "pass") return { ...judged, advice: feedback }
+    return { decision: "feedback", suggestion: feedback }
+  }
+
+  // 4a. A program run from a folder no install puts programs in is not the
+  //     program its name says (`/tmp/x/grep`), and an option that runs a
+  //     program makes a safe one unsafe: no opinion on either.
+  if (cmdInfo.path !== undefined && !isInstalled(cmdInfo.path, ctx.scope)) return { decision: "pass", reason: `unknown: ${cmdInfo.path}` }
+  const runsProgram = RUNS_A_PROGRAM[name]
+  const option = runsProgram && cmdInfo.args.slice(1).find((a) => runsProgram.test(a))
+  if (option) return { decision: "pass", reason: `unknown: ${name} ${option.split("=")[0]}` }
+  const runner = runnerCommand(cmdInfo)
+  if (runner) return ctx.evaluate(named(runner, cmdInfo.assigns, cmdInfo))
 
   // 4b. metamax's scripts that push, merge or open a pull request wait for
   //     the user's yes, so bun, safe for any other file, does not run one
@@ -205,6 +238,18 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
       return { decision: "prompt", reason: `bun: publishing script ${file}`, message: `"${file.split("/").pop()}" pushes, merges or opens a pull request, which waits for the user's yes` }
     }
   }
+
+  // 4c. A package put on, or taken off, a public registry.
+  const PUBLISHES = /^(?:publish|unpublish|deprecate)$/
+  // A word after an option may be its value (`npm --access public publish`, `npm -w app publish`).
+  const verb = cmdInfo.args.slice(1).filter((a, i) => !a.startsWith("-") && (/^(?:run|exec)$/.test(a) || PUBLISHES.test(a) || !/^(?:--.|-[wFC]$)/.test(cmdInfo.args[i]!)))
+  if (name === "yarn") verb.splice(0, verb[0] === "workspace" || verb[0] === "workspaces" ? 2 : 0)   // `workspace app`, `workspaces foreach`
+  const task = name === "yarn" && verb[0] === "npm" ? verb[1] : verb[0]
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && PUBLISHES.test(task ?? "")) {
+    return { decision: "prompt", reason: `${name}: ${task}`, message: `"${name} ${task}" changes what a public registry serves` }
+  }
+
+  if (PIPE_SHELLS.has(name) && isInteractive(cmdInfo.args)) ctx.startupFile.shell ??= name
 
   // 5. Safe commands — auto-approve
   if (SAFE_COMMANDS.has(name) || ctx.configSafe.has(name)) {
@@ -230,10 +275,16 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // DB clients (built-in + config-added) get SQL inspection
   if (ctx.dbClients.has(name)) {
+    // MySQL reads \' inside a string as a quote, which the parser does not.
+    if (name === "mysql" && [...cmdInfo.args, cmdInfo.stdin ?? ""].some((a) => a.includes("\\"))) return { decision: "prompt", reason: "db client: mysql", message: "mysql reads a backslash as an escape hall-pass cannot follow" }
     return dbClientInspect(cmdInfo)
   }
 
   // 7. Dangerous commands — always prompt
+  if (cmdInfo.stdinFromPipe && (name === "sudo" || name === "doas")) {
+    const shell = sudoCommand(cmdInfo.args)?.split("/").pop()
+    if (shell && PIPE_SHELLS.has(shell)) return pipedInto(`${name} ${shell}`)
+  }
   if (DANGEROUS_COMMANDS.has(name)) {
     return { decision: "prompt", reason: `dangerous: ${name}`, message: `"${name}" is a destructive command` }
   }
@@ -247,6 +298,77 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // 9. Unknown command → pass (no opinion, let Claude Code decide)
   return { decision: "pass", reason: `unknown: ${name}` }
+}
+
+const pipedInto = (what: string): EvalResult =>
+  ({ decision: "prompt", reason: `pipe to ${what}`, message: `Piping into "${what}" executes arbitrary piped content as code`, hard: true })
+
+/** Whether a command that is piped into runs what it reads: a shell, or `source /dev/stdin`. */
+function runsItsInput({ name, args }: CommandInfo): boolean {
+  if (name === "source" || name === ".") return /^(?:\/dev\/(?:stdin|fd\/0)|-)$/.test(args[1] ?? "")
+  // `eval "$x"` runs its words; only a bare one is left with the pipe.
+  return PIPE_SHELLS.has(name) && !(name === "eval" && args.length > 1)
+}
+
+/** The command sudo or doas runs, past its options and assignments. */
+function sudoCommand(args: string[]): string | undefined {
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i]!
+    if (/^-[ugpCDhRTUrtc]$|^--(?:user|group|prompt|chdir|host|chroot|role|type|other-user|close-from|command-timeout)$/.test(arg)) i++
+    else if (!arg.startsWith("-") && !/^\w+=/.test(arg)) return arg
+  }
+  return undefined
+}
+
+/**
+ * Where installs put programs. A path outside these, `/tmp/x/grep` or
+ * `./grep`, names a file anyone could have written, so the name it ends in
+ * says nothing about what it does. A path that starts with a variable was
+ * judged by what the variable holds.
+ */
+const INSTALL_FOLDERS = [
+  /^\/(?:bin|sbin|usr|opt|nix|Applications|System|Library)\//,
+  // Under the home folder: version managers, caches, Xcode's tools.
+  /\/\.(?:bun|local|cargo|deno|volta|fnm|nvm|rbenv|pyenv|asdf|mise|go|railway|metamax)\//,
+  /\/(?:Library|Caches|Developer|share|installs|shims)\//,
+  // A project's own tools: node_modules/.bin, a Python environment.
+  /\/\.bin\//, /\/\.?venv[\w.-]*\/bin\//,
+]
+/** A project's bin/ counts too, but nothing in a temp folder does, wherever the line moved to. */
+const isInstalled = (path: string, scope: Scope): boolean => {
+  if (path.startsWith("$")) return true
+  const full = expandTilde(path)
+  const places = isAbsolute(full) ? ["/"] : scope.places ?? []
+  if (places.some((place) => isScratchDir(dirname(resolve(place, full))))) return false
+  // Only the path as written: the project itself may sit under ~/.local.
+  return [...INSTALL_FOLDERS, /\/bin\/[\w-]+$/].some((folder) => folder.test(isAbsolute(full) ? full : `/${full}`))
+}
+
+/** Options of safe commands that name a program to run. */
+const RUNS_A_PROGRAM: Record<string, RegExp> = {
+  tar: /^--(?:to-command|checkpoint-action|use-compress-program|rsh-command|info-script|new-volume-script)|^-I/,
+  zip: /^-TT|^--unzip-command/,
+  sort: /^--compress-program/,
+  rg: /^--(?:pre|hostname-bin)(?:=|$)/,
+  less: /^\+.*!/,
+}
+
+/** Version managers that run a command with the right tools on the PATH, and how many words come before it. */
+const RUNNERS: Record<string, { verb: RegExp; words: number }> = {
+  mise: { verb: /^(?:exec|x)$/, words: 2 },
+  fnm: { verb: /^exec$/, words: 2 },
+  volta: { verb: /^run$/, words: 2 },
+  asdf: { verb: /^exec$/, words: 2 },
+  direnv: { verb: /^exec$/, words: 3 },
+}
+
+/** The command a version manager runs: `mise exec node@22 -- npm test`; null when it runs none. */
+function runnerCommand({ name, args }: CommandInfo): string[] | null {
+  const runner = RUNNERS[name]
+  if (!runner?.verb.test(args[1] ?? "")) return null
+  const dashes = args.indexOf("--")
+  const command = args.slice(dashes > 0 ? dashes + 1 : runner.words)
+  return command.length > 0 && !command[0]!.startsWith("-") ? command : null
 }
 
 /** Characters the shell would still expand, or that the parser left as a placeholder: no rule here can place such a path. */
@@ -282,9 +404,13 @@ function throwawayRm(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null 
     targets.push(arg)
   }
   if (targets.length === 0) return null
+  // A link the line makes could lead out of the throwaway folder.
+  const links = ctx.pipelineCommands.filter((c) => c.name === "ln").map((c) => c.args.at(-1)!)
+  if (targets.some((t) => links.some((link) => t.startsWith(link.replace(/\/+$/, "") + "/")))) return null
 
   for (const raw of targets) {
     let target = raw
+    if (target.startsWith("=")) return null   // zsh reads `=ls` as the path of ls
     if (target === "$TMPDIR" || target.startsWith("$TMPDIR/")) {
       const tmp = process.env.TMPDIR
       if (!tmp || !ctx.scope.tmpdirTrusted) return null
@@ -320,7 +446,7 @@ function copyToThrowaway(cmdInfo: CommandInfo, ctx: EvalContext): PathDecision |
   const makesFolder = ctx.pipelineCommands.some((c) => (c.name === "mkdir" || c.name === "git") &&
     c.args.slice(1).some((a) => landingsIn(a, ctx.scope)?.some((made) => landings.some((path) => made === path || made.startsWith(path + "/")))))
   if (makesFolder) return null
-  const read = checkFilePath(source, "read", ctx.config)
+  const read = checkNamedFiles(source, "read", ctx.config, ctx.scope)
   if (!read.allowed) return read
   return landings.map((path) => checkFilePath(path, "write", ctx.config)).find((d) => !d.allowed) ?? read
 }
@@ -403,7 +529,7 @@ function dbClientInspect(cmdInfo: CommandInfo): EvalResult {
   const inlineSql = extractSqlFromArgs(name, args)
 
   const sources = [inlineSql, stdin].filter((s): s is string => s !== null && s !== undefined)
-  if (sources.length > 0 && sources.every(isSqlReadOnly)) {
+  if (inlineSql !== undefined && sources.length > 0 && sources.every(isSqlReadOnly)) {
     return { decision: "allow", reason: `db read-only: ${name}` }
   }
   return { decision: "prompt", reason: `db client: ${name}`, message: `"${name}" session may modify data` }
