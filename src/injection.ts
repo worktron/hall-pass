@@ -24,15 +24,10 @@ export function injectsCode(name: string, value: string): boolean {
 
 /**
  * Whether a line may set ENV, the file an interactive shell runs first: it
- * names the variable somewhere other than to read it, in quotes or not.
+ * names the variable at all, as typed or once its words are read.
  */
-export const maySetEnv = (line: string): boolean => /\bENV\b/.test(line.replace(/["'\\]/g, "").replace(/\$(?:ENV\b|\{ENV\})/g, ""))
+export const maySetEnv = (line: string, commands: Array<{ args: string[] }>): boolean =>
+  [line.replace(/["'\\]/g, ""), ...commands.flatMap((c) => c.args)].some((text) => /\bENV\b/.test(text))
 
-/** Whether a shell's own options, those before its script, make it interactive. */
-export function isInteractive(args: string[]): boolean {
-  for (let i = 1; i < args.length && args[i]!.startsWith("-"); i++) {
-    if (/^-[a-zA-Z]*i/.test(args[i]!)) return true
-    if (/^-[a-zA-Z]*[oO]$/.test(args[i]!)) i++   // the option's name follows
-  }
-  return false
-}
+/** Whether any word given to a shell could make it interactive. */
+export const isInteractive = (args: string[]): boolean => args.slice(1).some((a) => /^-[a-zA-Z]*i/.test(a))

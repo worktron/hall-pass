@@ -248,6 +248,10 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     return { decision: "prompt", reason: `${name}: ${task}`, message: `"${name} ${task}" changes what a public registry serves` }
   }
 
+  if (ctx.maySetEnv && PIPE_SHELLS.has(name) && isInteractive(cmdInfo.args)) {
+    return { decision: "prompt", reason: "dangerous env: ENV", message: `Sets "ENV", a file an interactive "${name}" runs first`, hard: true }
+  }
+
   // 5. Safe commands — auto-approve
   if (SAFE_COMMANDS.has(name) || ctx.configSafe.has(name)) {
     return { decision: "allow", reason: `safe: ${name}` }
@@ -260,9 +264,6 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     const refined = throwawayRm(cmdInfo, ctx)
     if (refined) return refined
   } else if (SCRIPT_SHELLS.has(name)) {
-    if (ctx.maySetEnv && isInteractive(cmdInfo.args)) {
-      return { decision: "prompt", reason: "dangerous env: ENV", message: `Sets "ENV", a file an interactive "${name}" runs first`, hard: true }
-    }
     const refined = repositoryScript(cmdInfo, ctx)
     if (refined) return refined
   }
