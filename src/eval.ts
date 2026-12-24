@@ -28,6 +28,7 @@
 
 import { loadConfig } from "./config.ts"
 import { decide, findShfmt, reasonOf, DEFER_MODES } from "./decide.ts"
+import { printable } from "./printable.ts"
 import { readAuditLog, type AuditEntry } from "./audit.ts"
 import type { DebugFn } from "./debug.ts"
 import { REDACTED } from "./redact.ts"
@@ -200,14 +201,14 @@ export async function makeDecideReplay(options: { debug?: DebugFn } = {}): Promi
 }
 
 function shortInput(s: string): string {
-  const flat = s.replace(/\n/g, " ")
+  const flat = printable(s.replace(/\n/g, " "))
   return flat.length > 90 ? flat.slice(0, 90) + "…" : flat
 }
 
 function printRows(rows: ChangedRow[]) {
   for (const row of rows) {
-    console.log(`    [${row.recordedReason}] ${shortInput(row.input)}`)
-    console.log(`      → ${row.replayedDecision} (${row.replayedReason})${row.mode ? `  mode=${row.mode}` : ""}`)
+    console.log(`    [${printable(row.recordedReason)}] ${shortInput(row.input)}`)
+    console.log(`      → ${row.replayedDecision} (${printable(row.replayedReason)})${row.mode ? `  mode=${printable(row.mode)}` : ""}`)
   }
 }
 

@@ -10,15 +10,16 @@
  * Two rules look past the command line at the repository it runs in (see
  * repo.ts): setting `core.hooksPath` is allowed when the value is the repo's
  * own hook directory, and a push to a protected branch name is allowed when
- * the remote is a local path or the repository is a throwaway under a temp
- * directory. Both need to know where the command runs: the hook's cwd,
+ * the remote is a local path. Both need to know where the command runs: the hook's cwd,
  * adjusted by any `-C`. Without that (no cwd, a `$VAR` in `-C`) the
  * conservative rule stands.
  */
 
 import { resolve, isAbsolute, posix } from "path"
 import { statSync } from "fs"
-import { gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, isScratchDir, readWorktreeSetup } from "./repo.ts"
+import { isHarmlessProgram } from "./injection.ts"
+import { braces } from "./paths.ts"
+import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, readWorktreeSetup } from "./repo.ts"
 
 export type GitDecision =
   | { safe: true }
@@ -28,6 +29,8 @@ export type GitDecision =
 /** Where the git command runs. `cwd` is the hook's working directory. */
 export interface GitRepo {
   cwd?: string
+  /** The branch the line switched to before this command; null when it moved and hall-pass cannot say where. */
+  standsOn?: string | null
 }
 
 /**
@@ -77,21 +80,37 @@ const SAFE_SUBCOMMANDS = new Set([
   "gc", "prune", "repack",
 ])
 
-/**
- * Git config keys that execute commands. Setting these is dangerous.
- */
-const DANGEROUS_GIT_CONFIGS = [
-  "core.fsmonitor",
-  "core.hooksPath",
-  "core.sshCommand",
-  "diff.external",
-  "merge.tool",
-  "credential.helper",
-  "pager.",
-  "alias.",
-  "filter.",
-  "remote.", // remote.*.url could point to malicious repo
-]
+/** Matches a config key that is, or is under, one of these. Written as regex pieces; keys are compared in lower case. */
+const keys = (...patterns: string[]) => new RegExp(`^(?:${patterns.join("|")})`)
+
+/** Git config keys whose value is a program git runs, or says where git finds one or pushes to. */
+const EXECUTABLE_GIT_KEY = keys(
+  "core\\.(?:fsmonitor|hookspath|sshcommand|editor|pager|askpass|gitproxy|alternaterefscommand)", "sequence\\.editor", "pager\\.", "alias\\.",
+  "diff\\.external", "diff\\..+\\.(?:command|textconv)", "merge\\.tool", "merge\\..+\\.driver", "filter\\.", "interactive\\.difffilter",
+  "(?:mergetool|difftool|browser|man)\\..+\\.(?:cmd|path)", "guitool\\..+\\.cmd", "trailer\\..+\\.(?:command|cmd)", "tar\\..+\\.command",
+  "credential\\.(?:.+\\.)?helper", "gpg\\.(?:.+\\.)?program", "gpg\\.ssh\\.defaultkeycommand",
+  "hook\\.", "uploadpack\\.packobjectshook", "gc\\.recentobjectshook", "submodule\\..+\\.update", "init\\.templatedir",
+  "include\\.path", "includeif\\.", "remote\\.", "url\\.", "protocol\\.", "sendemail\\.", "imap\\.tunnel",
+)
+export const isExecutableGitKey = (key: string): boolean => EXECUTABLE_GIT_KEY.test(key.toLowerCase())
+
+/** Keys known to run nothing. One in neither list is a judgment call. */
+const PLAIN_GIT_KEY = keys(
+  "(?:user|author|committer|color|column|advice|fetch|push|pull|rebase|log|status|pack|index|feature|http|transfer|branch|grep|blame|rerere|stash)\\.",
+  "merge\\.(?:conflictstyle|ff|renames|renamelimit)", "diff\\.(?:algorithm|renames|renamelimit|context|noprefix|mnemonicprefix|colormoved|wserrorhighlight)",
+  "init\\.defaultbranch", "commit\\.gpgsign", "tag\\.(?:gpgsign|sort)", "gc\\.(?:auto|autodetach|prune\\w*|reflog\\w*)", "safe\\.directory",
+  "core\\.(?:commitgraph|quotepath|autocrlf|eol|safecrlf|filemode|ignorecase|precomposeunicode|untrackedcache|longpaths|bare|abbrev|whitespace)",
+  "core\\.(?:compression|preloadindex|multipackindex|excludesfile|attributesfile|logallrefupdates)",
+)
+
+/** Keys that name a program: `true`, `cat` and the like run nothing of the agent's. */
+const PROGRAM_KEY = /^(?:core\.(?:editor|pager|askpass)|sequence\.editor|pager\.)/
+/** Whether setting `key` to `value` can make git run something. */
+function setsProgram(key: string, value: string): boolean {
+  if (PROGRAM_KEY.test(key) && isHarmlessProgram(value)) return false
+  if (key === "core.fsmonitor" && /^(?:|false|true|0)$/.test(value)) return false   // on or off, git's own
+  return isExecutableGitKey(key)
+}
 
 /**
  * Git subcommands that are safe ONLY on non-protected branches.
@@ -160,6 +179,13 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
       remaining.shift() // the -c flag
       const configVal = remaining.shift() // the config key=value
       if (configVal) configs.push(configVal)
+    } else if (arg === "--config-env" || arg.startsWith("--config-env=")) {
+      remaining.shift()
+      const setting = arg === "--config-env" ? remaining.shift() : arg.slice("--config-env=".length)
+      if (setting) configs.push(setting.replace(/=.*/, "=$"))
+    } else if (arg.startsWith("--exec-path=")) {
+      remaining.shift()
+      configs.push("core.hookspath=$")   // where git finds its own programs
     } else if (arg.startsWith("-")) {
       remaining.shift() // other git-level flags like --no-pager
     } else {
@@ -190,6 +216,8 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
 /** Per-subcommand flags that take their value as the next word. */
 const VALUE_FLAGS: Record<string, Set<string>> = {
   push: new Set(["-o", "--push-option", "--receive-pack", "--exec"]),
+  config: new Set(["-f", "--file", "--blob", "--type", "--default", "--comment", "--url", "--value"]),
+  clone: new Set(["-c", "--config", "-u", "--upload-pack", "-b", "--branch", "-o", "--origin", "--depth", "--reference", "--template", "-j"]),
 }
 
 /**
@@ -238,12 +266,11 @@ function manifestHooksPaths(top: string): Set<string> {
 
 /**
  * Whether a push to a protected branch NAME stays off the protected
- * repository: the remote is a local path, or the repository itself is a
- * throwaway under a temp or scratchpad directory. A remote that cannot be
- * resolved keeps the rule.
+ * repository: its remote is a local path. A copy under a temp directory is
+ * no exception, since its remote may still be GitHub, and a remote that
+ * cannot be resolved keeps the rule.
  */
 function pushStaysLocal(remote: string | undefined, flags: string[], location: RepoLocation): boolean {
-  if (location.dir && isScratchDir(location.dir)) return true
   const repoFlag = flags.find((f) => f.startsWith("--repo="))
   const name = repoFlag ? repoFlag.slice("--repo=".length) : remote ?? "origin"
   if (name.includes("$")) return false
@@ -292,6 +319,7 @@ export function checkGitCommand(
   // Check for dangerous -c config values (e.g., git -c core.fsmonitor="evil" status).
   // core.hooksPath pointing at the repo's own hook directory is how a metamax
   // worktree commits (T3a set scripts/git-hooks): allowed, every other value stops.
+  let unknownKey: string | undefined
   for (const config of configs) {
     const eq = config.indexOf("=")
     const key = (eq === -1 ? config : config.slice(0, eq)).toLowerCase()
@@ -299,17 +327,14 @@ export function checkGitCommand(
     if (strict && key.includes("$")) {
       return unreadable("git: -c config key in a variable", `git -c sets a config key held in a variable hall-pass cannot read (${key})`)
     }
-    for (const dangerous of DANGEROUS_GIT_CONFIGS) {
-      if (key.startsWith(dangerous.toLowerCase())) {
-        if (key === "core.hookspath") {
-          const verdict = hooksPathAllowed(value, location)
-          if (verdict.ok) break
-          return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
-        }
-        return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}"`)
-      }
-    }
+    if (setsProgram(key, value)) {
+      const verdict = key === "core.hookspath" ? hooksPathAllowed(value, location) : { ok: false as const, why: "it can run a program" }
+      if (!verdict.ok) return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
+    } else if (!isExecutableGitKey(key) && !PLAIN_GIT_KEY.test(key)) unknownKey ??= key
   }
+  if (unknownKey) return unsafe(`git: unknown -c config ${unknownKey}`, `git -c sets "${unknownKey}", which hall-pass does not know`)
+  const program = programOption(subcommand, flags, rest)
+  if (program) return hardUnsafe(`git: ${subcommand} ${program}`, `git ${subcommand} ${program} runs a program it is given`)
 
   // Always destructive — prompt no matter what
   if (ALWAYS_DESTRUCTIVE.has(subcommand)) {
@@ -323,10 +348,9 @@ export function checkGitCommand(
   // git config — safe for reads, dangerous for writes that set executable values
   if (subcommand === "config") {
     // git config --get, --list, --get-regexp, etc. = safe reads
-    const readFlags = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope"])
-    for (const flag of flags) {
-      if (readFlags.has(flag)) return safe
-    }
+    const readFlags = new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"])
+    const values = VALUE_FLAGS.config!
+    if (flags.some((flag, i) => readFlags.has(flag) && !values.has(flags[i - 1] ?? "")) || rest[0] === "get" || rest[0] === "list") return safe
     // git config key (no value) = read, git config key value = write
     // If there are 2+ positional args, it's a write — check if the key is dangerous.
     // `git config set key value` (git 2.46+) is the same write with a verb.
@@ -337,18 +361,14 @@ export function checkGitCommand(
       if (strict && key.includes("$")) {
         return unreadable("git: config key in a variable", `git config writes a key held in a variable hall-pass cannot read (${positional[0]})`)
       }
-      for (const dangerous of DANGEROUS_GIT_CONFIGS) {
-        if (key.startsWith(dangerous.toLowerCase())) {
-          if (key === "core.hookspath") {
-            // The repo's own hook directory, written into this repository
-            // (not --global/--system/--file, which would reach every repo).
-            const wide = flags.find((f) => ["--global", "--system", "--file", "-f", "--blob"].includes(f) || f.startsWith("--file="))
-            const verdict = wide ? { ok: false as const, why: `${wide} reaches beyond this repository` } : hooksPathAllowed(value, location)
-            if (verdict.ok) return safe
-            return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}" (${verdict.why})`)
-          }
-          return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}"`)
-        }
+      if (setsProgram(key, value)) {
+        // The repo's own hook directory, written into this repository
+        // (not --global/--system/--file, which would reach every repo).
+        const wide = flags.find((f) => ["--global", "--system", "--file", "-f", "--blob"].includes(f) || f.startsWith("--file="))
+        const verdict = key !== "core.hookspath" ? { ok: false as const, why: "it can run a program" }
+          : wide ? { ok: false as const, why: `${wide} reaches beyond this repository` } : hooksPathAllowed(value, location)
+        if (verdict.ok) return safe
+        return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}" (${verdict.why})`)
       }
     }
     // Single arg = read, or non-dangerous write
@@ -411,22 +431,32 @@ export function checkGitCommand(
   // main/staging is the whole point of listing them. A rebase onto one is
   // routine (it is how a branch catches up) and stays a judgment call.
   // "Protected" is decided from the remote, not the branch name alone: a push
-  // to `main` of a throwaway repository whose origin is a local bare
-  // directory (or that lives under a temp directory) is not the checkpoint
-  // the rule exists for. A GitHub remote keeps it.
+  // to `main` of a repository whose origin is a local bare directory is not
+  // the checkpoint the rule exists for. A GitHub remote keeps it.
   if (BRANCH_GATED_SUBCOMMANDS.has(subcommand)) {
-    const branches = customProtectedBranches ?? PROTECTED_BRANCHES
+    const branches = new Set([...PROTECTED_BRANCHES, ...(customProtectedBranches ?? [])])
     const flag = subcommand === "push" ? hardUnsafe : unsafe
     let unknownTarget: string | undefined
-    for (const [i, arg] of rest.entries()) {
-      const target = arg.includes(":") ? arg.split(":").pop()! : arg
+    const words = rest.flatMap((word) => braces(word))
+    const isPush = subcommand === "push"
+    const pushesAll = isPush && flags.some((f) => ["--all", "--branches", "--mirror"].includes(f))
+    const refspecs = pushesAll ? [rest[0] ?? "origin", "*"] : words
+    // A push that names no branch, or HEAD, goes to the branch it stands on.
+    const namesNone = refspecs.length < 2 || refspecs.slice(1).some((r) => /^\+?(?:HEAD|@)$/.test(r))
+    if (isPush && location.dir && namesNone && !flags.includes("--tags")) {
+      const current = repo?.standsOn === undefined ? gitQuery(location.dir, ["symbolic-ref", "--short", "HEAD"]) : repo.standsOn
+      if (current) refspecs.push(...(refspecs.length ? [current] : ["origin", current]))
+    }
+    for (const [i, arg] of refspecs.entries()) {
+      const written = (arg.includes(":") ? arg.split(":").pop()! : arg).replace(/^\+/, "").replace(/^(?:refs\/)?heads\//, "")
+      const target = isPush && i >= 1 && written.includes("*") ? [...branches].find((b) => new Bun.Glob(written).match(b)) ?? written : written
       if (branches.has(target)) {
-        if (subcommand === "push" && pushStaysLocal(i >= 1 ? rest[0] : undefined, flags, location)) return safe
+        if (isPush && pushStaysLocal(i >= 1 ? refspecs[0] : undefined, flags, location)) return safe
         return flag(`git: ${subcommand} to protected branch ${target}`, `git ${subcommand} to protected branch "${target}"`)
       }
       // rest[0] is the remote; a refspec whose destination is a variable
       // nobody can read might be main.
-      if (strict && subcommand === "push" && i >= 1 && target.includes("$")) unknownTarget ??= arg
+      if (strict && isPush && i >= 1 && target.includes("$")) unknownTarget ??= arg
     }
     if (unknownTarget && !pushStaysLocal(rest[0], flags, location)) {
       return unreadable("git: push target in a variable", `git push to a branch held in a variable hall-pass cannot read (${unknownTarget})`)
@@ -440,6 +470,41 @@ export function checkGitCommand(
 
   // Unknown subcommand — prompt
   return unsafe(`git: unknown subcommand ${subcommand}`, `Unknown git subcommand "${subcommand}"`)
+}
+
+/** The option of a safe subcommand that names a program to run or a setting that does; undefined when there is none. */
+function programOption(subcommand: string, flags: string[], rest: string[]): string | undefined {
+  if (["fetch", "pull", "clone", "ls-remote", "push", "archive", "submodule", "remote"].includes(subcommand) && rest.some((r) => /^ext::/.test(r))) return "ext::"
+  const names: Record<string, RegExp> = {
+    fetch: /^--upload-p/, pull: /^--upload-p/, "ls-remote": /^--(?:upload-p|exec)/, archive: /^--exec/, push: /^--(?:receive-p|exec)/,
+    clone: /^(?:-u|--upload-p|--template)/, init: /^--template/, grep: /^(?:-O.|--open-files-in-pager=)/,
+  }
+  const named = flags.find((f) => names[subcommand]?.test(f))
+  if (named) return named.replace(/=.*/, "")
+  if (subcommand !== "clone") return undefined
+  return flags.find((f, i) => /^(?:-c|--config)$/.test(flags[i - 1] ?? "") && setsProgram(f.split("=")[0]!.toLowerCase(), f.slice(f.indexOf("=") + 1)))
+}
+
+/** The branch `git checkout`, `switch` and the like leave the line standing on; null when hall-pass cannot say, undefined when the branch stays. */
+export function branchAfter(args: string[]): string | null | undefined {
+  const { subcommand, flags, rest } = parseGitCommand(args.slice(1))
+  if (["worktree", "clone", "init", "rebase", "bisect"].includes(subcommand)) return null
+  if (subcommand !== "checkout" && subcommand !== "switch") return undefined
+  if (args.includes("--") || flags.includes("-p") || flags.includes("--patch")) return undefined   // files
+  const [branch] = rest
+  return branch === undefined || branch === "-" || branch.includes("$") || flags.includes("--detach") ? null : branch
+}
+
+/** The commands a git line runs by itself: `rebase --exec` as a script, `bisect run` as words. */
+export function gitRuns(args: string[]): { scripts: string[]; command?: string[] } {
+  const scripts: string[] = []
+  const rebase = args.indexOf("rebase")
+  for (let i = rebase + 1; rebase > 0 && i < args.length; i++) {
+    const m = args[i]!.match(/^(?:-x|--ex\w*)(?:=([^]*))?$/) ?? args[i]!.match(/^-x([^]+)$/)
+    if (m) scripts.push(m[1] ?? args[++i] ?? "")
+  }
+  const bisect = args.indexOf("bisect")
+  return { scripts, ...(bisect > 0 && args[bisect + 1] === "run" && args[bisect + 2] && { command: args.slice(bisect + 2) }) }
 }
 
 /** Human-friendly description for a destructive flag on a git subcommand. */

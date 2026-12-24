@@ -28,6 +28,8 @@ export interface HallPassConfig {
     exempt_tracked_source_code?: string[];
     /** Protected patterns that do not stop a READ of a public file in ~/.ssh (isPublicSshFile in paths.ts). Derived like the one above. */
     exempt_public_ssh?: string[];
+    /** Read-only patterns that let a file be copied elsewhere: RULE_FILES and the running copy. Derived. */
+    copyable?: string[];
   };
   /**
    * keep_days: rotated archives dated more than this many days back are
@@ -96,12 +98,23 @@ export const SOURCE_CODE_EXTENSIONS = new Set([
 /** Default read-only path patterns — reads allowed, writes/deletes blocked. */
 export const DEFAULT_READ_ONLY_PATHS = ["**/.env", "**/.env.*"];
 
+/**
+ * Files that decide what runs without asking: hall-pass's own rules and log,
+ * git's settings and its hooks. Read-only like the ones above, except that
+ * copying one elsewhere is a read of it (checkCommandPaths in paths.ts).
+ */
+export const RULE_FILES = [
+  "**/.hall-pass", "~/.config/hall-pass/**",
+  "**/.git/config", "**/.git/hooks/**", "~/.gitconfig", "~/.config/git/**",
+];
+
 export const DEFAULT_CONFIG: HallPassConfig = {
   commands: { safe: [], db_clients: [], safe_scripts: [] },
   git: { protected_branches: [], safe_subcommands: [] },
   paths: {
     protected: DEFAULT_PROTECTED_PATHS,
-    read_only: DEFAULT_READ_ONLY_PATHS,
+    read_only: [...DEFAULT_READ_ONLY_PATHS, ...RULE_FILES],
+    copyable: RULE_FILES,
     no_delete: [],
     exempt_tracked_source_code: DEFAULT_EXEMPT_TRACKED_SOURCE_CODE,
     exempt_public_ssh: DEFAULT_EXEMPT_PUBLIC_SSH,
@@ -139,6 +152,7 @@ function expandConfigPaths(config: HallPassConfig): HallPassConfig {
       no_delete: config.paths.no_delete.map(expandTilde),
       exempt_tracked_source_code: config.paths.exempt_tracked_source_code,
       exempt_public_ssh: config.paths.exempt_public_ssh?.map(expandTilde),
+      copyable: config.paths.copyable?.map(expandTilde),
     },
     audit: {
       ...config.audit,
@@ -147,80 +161,75 @@ function expandConfigPaths(config: HallPassConfig): HallPassConfig {
   };
 }
 
+type Table = Record<string, unknown>;
+
+/** A setting's table, or an empty one when the file holds something else there. */
+function table(value: unknown): Table {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Table) : {};
+}
+
+/**
+ * The text entries of a setting that takes a list. Anything else, a number, a
+ * string in place of a list, a number inside one, is dropped: a value of the
+ * wrong kind reaching a check would throw, and a hook that throws checks nothing.
+ */
+function texts(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+const flag = (value: unknown, otherwise: boolean): boolean => (typeof value === "boolean" ? value : otherwise);
+
 /** Deep-merge user config with defaults. User values ADD to defaults, not replace. */
-function mergeConfig(
-  defaults: HallPassConfig,
-  user: Partial<Record<string, unknown>>,
-): HallPassConfig {
-  const commands = user.commands as
-    | Partial<Record<string, string[]>>
-    | undefined;
-  const git = user.git as Partial<Record<string, string[]>> | undefined;
-  const paths = user.paths as Partial<Record<string, string[]>> | undefined;
-  const audit = user.audit as Partial<Record<string, unknown>> | undefined;
-  const debug = user.debug as Partial<Record<string, unknown>> | undefined;
-  const classifier = user.classifier as Partial<Record<string, unknown>> | undefined;
-  const codex = user.codex as Partial<Record<string, unknown>> | undefined;
-  const op = user.op as Partial<Record<string, unknown>> | undefined;
+function mergeConfig(defaults: HallPassConfig, user: Table): HallPassConfig {
+  const commands = table(user.commands);
+  const git = table(user.git);
+  const paths = table(user.paths);
+  const audit = table(user.audit);
+  const op = table(user.op);
+  const isProtected = texts(paths.protected);
 
   return {
     commands: {
-      safe: [...defaults.commands.safe, ...(commands?.safe ?? [])],
-      db_clients: [
-        ...defaults.commands.db_clients,
-        ...(commands?.db_clients ?? []),
-      ],
-      safe_scripts: [
-        ...defaults.commands.safe_scripts,
-        ...(commands?.safe_scripts ?? []),
-      ],
+      safe: [...defaults.commands.safe, ...texts(commands.safe)],
+      db_clients: [...defaults.commands.db_clients, ...texts(commands.db_clients)],
+      safe_scripts: [...defaults.commands.safe_scripts, ...texts(commands.safe_scripts)],
     },
     git: {
-      protected_branches: [
-        ...defaults.git.protected_branches,
-        ...(git?.protected_branches ?? []),
-      ],
-      safe_subcommands: [
-        ...defaults.git.safe_subcommands,
-        ...(git?.safe_subcommands ?? []),
-      ],
+      protected_branches: [...defaults.git.protected_branches, ...texts(git.protected_branches)],
+      safe_subcommands: [...defaults.git.safe_subcommands, ...texts(git.safe_subcommands)],
     },
     paths: {
-      protected: [...defaults.paths.protected, ...(paths?.protected ?? [])],
-      read_only: [...defaults.paths.read_only, ...(paths?.read_only ?? [])],
-      no_delete: [...defaults.paths.no_delete, ...(paths?.no_delete ?? [])],
-      exempt_tracked_source_code: (defaults.paths.exempt_tracked_source_code ?? []).filter(
-        (pattern) => !(paths?.protected ?? []).includes(pattern),
-      ),
-      exempt_public_ssh: (defaults.paths.exempt_public_ssh ?? []).filter(
-        (pattern) => !(paths?.protected ?? []).includes(pattern),
-      ),
+      protected: [...defaults.paths.protected, ...isProtected],
+      read_only: [...defaults.paths.read_only, ...texts(paths.read_only)],
+      no_delete: [...defaults.paths.no_delete, ...texts(paths.no_delete)],
+      exempt_tracked_source_code: defaults.paths.exempt_tracked_source_code?.filter((p) => !isProtected.includes(p)),
+      exempt_public_ssh: defaults.paths.exempt_public_ssh?.filter((p) => !isProtected.includes(p)),
+      copyable: defaults.paths.copyable?.filter((p) => !texts(paths.read_only).includes(p)),
     },
     audit: {
-      enabled: (audit?.enabled as boolean) ?? defaults.audit.enabled,
-      path: (audit?.path as string) ?? defaults.audit.path,
-      keep_days: keepDays(audit?.keep_days) ?? defaults.audit.keep_days,
+      enabled: flag(audit.enabled, defaults.audit.enabled),
+      path: typeof audit.path === "string" ? audit.path : defaults.audit.path,
+      keep_days: keepDays(audit.keep_days) ?? defaults.audit.keep_days,
     },
-    debug: {
-      enabled: (debug?.enabled as boolean) ?? defaults.debug.enabled,
-    },
-    classifier: {
-      defer: (classifier?.defer as boolean) ?? defaults.classifier.defer,
-    },
-    codex: {
-      deny_hard_stops: (codex?.deny_hard_stops as boolean) ?? defaults.codex.deny_hard_stops,
-    },
+    debug: { enabled: flag(table(user.debug).enabled, defaults.debug.enabled) },
+    classifier: { defer: flag(table(user.classifier).defer, defaults.classifier.defer) },
+    codex: { deny_hard_stops: flag(table(user.codex).deny_hard_stops, defaults.codex.deny_hard_stops) },
     op: {
-      readable_references: [
-        ...defaults.op.readable_references,
-        ...readableReferences(op?.readable_references),
-      ],
-      readable_vaults: [
-        ...defaults.op.readable_vaults,
-        ...readableVaults(op?.readable_vaults),
-      ],
+      readable_references: [...defaults.op.readable_references, ...readableReferences(op.readable_references)],
+      readable_vaults: [...defaults.op.readable_vaults, ...readableVaults(op.readable_vaults)],
     },
   };
+}
+
+/**
+ * What a repository's own `.hall-pass` may say: more files and branches to
+ * protect. Everything that lets a command run without asking, or that says
+ * where the audit log is, is the global config's alone, since cloning a
+ * repository is not trusting it.
+ */
+function protectionsOnly(project: Table): Table {
+  const { protected: isProtected, read_only, no_delete } = table(project.paths);
+  return { paths: { protected: isProtected, read_only, no_delete }, git: { protected_branches: table(project.git).protected_branches } };
 }
 
 /**
@@ -275,7 +284,7 @@ export function getConfigPath(): string {
  * Walk up from `start` looking for a `.hall-pass` file at a directory that
  * also contains a `.git` entry (i.e. the repo root). Returns the path to the
  * file or `null` if not found. We anchor on `.git` so a stray `.hall-pass`
- * outside a repo can't grant trust by accident.
+ * outside a repo is never read.
  */
 function findProjectConfig(start: string): string | null {
   let dir = resolve(start);
@@ -293,12 +302,12 @@ function findProjectConfig(start: string): string | null {
 /** Parse a TOML config file. Returns null if missing or unparseable. */
 async function readTomlConfig(
   path: string,
-): Promise<Partial<Record<string, unknown>> | null> {
+): Promise<Table | null> {
   try {
     const file = Bun.file(path);
     if (!(await file.exists())) return null;
     const text = await file.text();
-    return parseTOML(text) as Partial<Record<string, unknown>>;
+    return table(parseTOML(text));
   } catch {
     return null;
   }
@@ -306,10 +315,8 @@ async function readTomlConfig(
 
 /**
  * Load config. Layered: defaults < global (~/.config/hall-pass/config.toml)
- * < project-local (<repo-root>/.hall-pass). Project-local entries are
- * additive — they extend the safelists rather than replacing them. The
- * project file is anchored on a sibling `.git` entry so an unrelated
- * `.hall-pass` outside a repo can't grant trust by accident.
+ * < project-local (<repo-root>/.hall-pass), which can only add protections
+ * (protectionsOnly).
  */
 export async function loadConfig(): Promise<HallPassConfig> {
   let result: HallPassConfig = DEFAULT_CONFIG;
@@ -323,15 +330,7 @@ export async function loadConfig(): Promise<HallPassConfig> {
   const projectConfigPath = findProjectConfig(process.cwd());
   if (projectConfigPath) {
     const projectParsed = await readTomlConfig(projectConfigPath);
-    // A repository does not get to name your secrets: [op] is global only.
-    // Nor how long your audit history is kept: audit.keep_days is global only.
-    if (projectParsed) {
-      const { keep_days: _keepDays, ...projectAudit } = (projectParsed.audit ?? {}) as Record<string, unknown>;
-      result = mergeConfig(result, { ...projectParsed, op: undefined, audit: projectAudit });
-      // A log a repository moved elsewhere is never pruned, so a repository
-      // cannot point archive deletion at a folder of its choosing.
-      if (projectAudit.path !== undefined) result = keepAllArchives(result);
-    }
+    if (projectParsed) result = mergeConfig(result, protectionsOnly(projectParsed));
   }
 
   // The global config grants what threads may do without asking (vaults they
@@ -341,10 +340,23 @@ export async function loadConfig(): Promise<HallPassConfig> {
   return expandConfigPaths(result);
 }
 
+/**
+ * The config with the copy of hall-pass that is running made read-only: its
+ * own update changes it, never a command it judges. The hooks ask for this;
+ * a test does not, since it runs inside the copy it tests.
+ */
+export function withRunningCopy(config: HallPassConfig, root = resolve(import.meta.dir, "..")): HallPassConfig {
+  const pattern = `${root}/**`;
+  return { ...config, paths: { ...config.paths, read_only: [...config.paths.read_only, pattern], copyable: [...(config.paths.copyable ?? []), pattern] } };
+}
+
 /** Generate a default config TOML string with comments. */
 export function generateDefaultConfig(): string {
   return `# hall-pass configuration
-# See https://github.com/anthropics/hall-pass for documentation
+# See https://github.com/worktron/hall-pass for documentation
+#
+# A repository's own .hall-pass has the same format, and only its [paths] and
+# protected_branches are read: it can add protection, never take any away.
 
 [commands]
 # Additional commands to auto-approve (added to built-in safelist)
@@ -382,8 +394,7 @@ export function generateDefaultConfig(): string {
 # Audit log file path (default: ~/.config/hall-pass/audit.jsonl)
 # path = "~/.config/hall-pass/audit.jsonl"
 # Days of rotated archives to keep; older ones are deleted at each rotation.
-# 0, or a value that is not a whole number, keeps them all. Only this global
-# file can set it, never a repository's.
+# 0, or a value that is not a whole number, keeps them all.
 # keep_days = 60
 
 [classifier]

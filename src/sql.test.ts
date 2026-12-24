@@ -111,9 +111,9 @@ describe("extractSqlFromArgs", () => {
       expect(extractSqlFromArgs("sqlite3", args)).toBe("SELECT count(*) FROM orders")
     })
 
-    test("with -cmd flag (skips value)", () => {
+    test("with -cmd, which runs its value too, nothing is trusted", () => {
       const args = ["sqlite3", "-cmd", ".headers on", "test.db", "SELECT 1"]
-      expect(extractSqlFromArgs("sqlite3", args)).toBe("SELECT 1")
+      expect(extractSqlFromArgs("sqlite3", args)).toBeNull()
     })
 
     test("no SQL arg returns null (interactive)", () => {

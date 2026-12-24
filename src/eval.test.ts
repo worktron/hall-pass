@@ -183,11 +183,10 @@ describe("makeDecideReplay (integration with real decide)", () => {
     expect(dangerous?.decision).toBe("prompt")
   })
 
-  test("a replayed nudge gives its suggestion as the reason, as the audit log records it", async () => {
+  test("a replayed line with inline code gives the reason it asks, not its nudge", async () => {
     const replay = await makeDecideReplay()
     const nudged = await replay("Bash", `curl -s https://api.example.com | python3 -c "import json, sys; print(json.loads(sys.stdin.read())['key'])"`)
-    expect(nudged?.decision).toBe("feedback")
-    expect(nudged?.reason).toContain("jq")
+    expect(nudged).toMatchObject({ decision: "prompt", reason: "python3: inline code" })
   })
 
   test("returns null for tools it cannot replay", async () => {

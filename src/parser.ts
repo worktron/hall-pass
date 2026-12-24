@@ -9,53 +9,38 @@
 import { resolveRead, type LiteralVars } from "./vars.ts"
 
 /**
- * The operator codes shfmt --tojson emits, for the shfmt install.ts pins
- * (bin/shfmt, v3.13.0). shfmt renumbers them between minor versions: v3.12
- * counted redirects from 54 and binary operators from 10, v3.13 from 63 and
- * 11. Read them off `bin/shfmt -ln bash --tojson`, never from memory;
- * parser.test.ts checks every one against the bundled binary, and
- * shfmt-version.test.ts that the bundled binary is the pinned version.
+ * Operators as shfmt --tojson writes them: the text the shell reads.
+ * Until v3.14 it wrote numbers, renumbered between minor versions, so readAst
+ * turns those of v3.13.0 into this text: an update of hall-pass reaches a
+ * machine before its installer has replaced the older shfmt in bin/.
  */
 export const REDIR = {
-  out: 63, // >
-  append: 64, // >>
-  in: 65, // <
-  readWrite: 66, // <>
-  dupIn: 67, // <&
-  dupOut: 68, // >&
-  clobber: 69, // >|
-  hdoc: 71, // <<
-  dashHdoc: 72, // <<-
-  wordHdoc: 73, // <<<
-  allOut: 74, // &>
-  allAppend: 76, // &>>
+  out: ">", append: ">>", in: "<", readWrite: "<>", dupIn: "<&", dupOut: ">&", clobber: ">|",
+  hdoc: "<<", dashHdoc: "<<-", wordHdoc: "<<<", allOut: "&>", allAppend: "&>>",
 } as const
 
 /** Redirects that can create, truncate, or clobber the path they name. */
-export const WRITE_OPS: ReadonlySet<number> = new Set([
+export const WRITE_OPS: ReadonlySet<unknown> = new Set([
   REDIR.out, REDIR.append, REDIR.readWrite, REDIR.clobber, REDIR.allOut, REDIR.allAppend,
 ])
 
-/**
- * Parameter-expansion operators (`${X:-v}` and kin), from the same pinned
- * shfmt. values.ts reads the word of these as a value `$X` can produce;
- * values.test.ts checks each against the bundled binary.
- */
-export const PARAM_OP = {
-  alt: 81, // ${X+v}
-  colAlt: 82, // ${X:+v}
-  def: 83, // ${X-v}
-  colDef: 84, // ${X:-v}
-  assign: 87, // ${X=v}
-  colAssign: 88, // ${X:=v}
-} as const
+/** Parameter expansions (`${X:-v}` and kin) whose word is a value `$X` can produce. */
+export const PARAM_OP = { alt: "+", colAlt: ":+", def: "-", colDef: ":-", assign: "=", colAssign: ":=" } as const
 
-export const BINARY = {
-  and: 11, // &&
-  or: 12, // ||
-  pipe: 13, // |
-  pipeAll: 14, // |&
-} as const
+export const BINARY = { and: "&&", or: "||", pipe: "|", pipeAll: "|&" } as const
+
+/** The numbers of shfmt v3.13.0 for every operator hall-pass reads. */
+const OPERATORS_3_13: Record<number, string> = {
+  11: "&&", 12: "||", 13: "|", 14: "|&",
+  63: ">", 64: ">>", 65: "<", 66: "<>", 67: "<&", 68: ">&", 69: ">|", 71: "<<", 72: "<<-", 73: "<<<", 74: "&>", 76: "&>>",
+  81: "+", 82: ":+", 83: "-", 84: ":-", 87: "=", 88: ":=", 100: "@",
+  127: "-v", 133: "-eq", 134: "-ne", 135: "-le", 136: "-ge", 137: "-lt", 138: "-gt",
+}
+
+/** The tree in what `shfmt --tojson` printed. Throws when it is not JSON. */
+export function readAst(json: string): unknown {
+  return JSON.parse(json, (key, value: unknown) => (key === "Op" && typeof value === "number" ? OPERATORS_3_13[value] ?? value : value))
+}
 
 export interface CommandInfo {
   /** The command name, e.g., "git", "grep" */
@@ -196,7 +181,7 @@ function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo |
  * Concatenate the literal text every heredoc/herestring in a Stmt's Redirs
  * feeds to standard input. Returns null when there is none.
  *
- * The operator values are REDIR, read off the pinned shfmt.
+ * The operator values are REDIR.
  * << and <<- carry their body in .Hdoc; <<< puts its string in .Word.
  * Only FULLY LITERAL bodies are returned. A quoted delimiter (`<<'EOF'`)
  * suppresses expansion and yields one literal — the common case, and the
@@ -210,8 +195,13 @@ function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo |
 function extractHeredocText(redirs: Array<Record<string, unknown>>): string | null {
   const bodies: string[] = []
 
+  // Beside a file, the text is not all the command reads: in
+  // `psql <<EOF … EOF < other.sql` bash feeds it the last input, zsh both.
+  const FILE_INPUT: unknown[] = [REDIR.in, REDIR.dupIn]
+  const readsStdin = (r: Record<string, unknown>) => !r.N || (r.N as Record<string, unknown>).Value === "0"
+  if (redirs.some((r) => FILE_INPUT.includes(r.Op) && readsStdin(r))) return null
   for (const redir of redirs) {
-    const op = redir.Op as number | undefined
+    const op = redir.Op as string | undefined
     // << and <<- carry the body in .Hdoc; <<< puts its string in .Word.
     const source =
       op === REDIR.hdoc || op === REDIR.dashHdoc ? redir.Hdoc :
@@ -268,7 +258,7 @@ export function extractRedirects(node: unknown, vars?: LiteralVars): RedirectInf
       // (REDIR holds the values). <> is read-write, counted as write because it
       // can truncate or create. >& onto a file descriptor (`2>&1`) names no
       // path; onto anything else it writes that file, as &> does.
-      const op = redir.Op as number | undefined
+      const op = redir.Op as string | undefined
       const isFd = (op === REDIR.dupIn || op === REDIR.dupOut) && /^(\d+-?|-)$/.test(path)
       const isWrite = op !== undefined && (WRITE_OPS.has(op) || (op === REDIR.dupOut && !isFd))
       const info: RedirectInfo = { path, op: isWrite ? "write" : "read" }
@@ -296,7 +286,7 @@ export function extractRedirects(node: unknown, vars?: LiteralVars): RedirectInf
  * Extract the names of commands that are genuine pipe targets — the
  * right-hand side of a `|` or `|&` pipe.
  *
- * The operator values are BINARY, read off the pinned shfmt.
+ * The operator values are BINARY.
  * Only | and |& are real pipes. This deliberately does NOT match `&&`/`||`
  * chains (which run sequentially, not piped) or `;`-separated statements
  * (which shfmt represents as separate Stmts, not a BinaryCmd). So
@@ -311,8 +301,7 @@ export function extractPipeTargets(node: unknown, vars?: LiteralVars): CommandIn
   const results: CommandInfo[] = []
 
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
-    const target = leftmostCommand(n.Y, vars)
-    if (target) results.push(target)
+    results.push(...pipeReaders(n.Y, vars))
   }
 
   // Recurse into all child values (catches pipes nested in subshells,
@@ -333,6 +322,40 @@ export function extractPipeTargets(node: unknown, vars?: LiteralVars): CommandIn
  * Descends through Stmt wrappers and the left side of nested pipes so that
  * `a | b | c` reports both `b` and `c` as pipe targets.
  */
+function pipeReaders(node: unknown, vars?: LiteralVars): CommandInfo[] {
+  if (!node || typeof node !== "object") return []
+  const n = node as Record<string, unknown>
+  if (n.Cmd) return pipeReaders(n.Cmd, vars)
+  // Every command of a group shares the pipe: `| (cd x; bash)`.
+  if ((n.Type === "Subshell" || n.Type === "Block") && Array.isArray(n.Stmts)) return n.Stmts.flatMap((s) => pipeReaders(s, vars))
+  if (n.Type === "BinaryCmd" && (n.Op === BINARY.and || n.Op === BINARY.or)) return [...pipeReaders(n.X, vars), ...pipeReaders(n.Y, vars)]
+  if (/^(?:If|While|For|Case)Clause$/.test(String(n.Type))) return statementsIn(n).flatMap((s) => pipeReaders(s, vars))
+  const first = leftmostCommand(node, vars)
+  return first ? [first] : []
+}
+
+/** The statements directly inside an if, a loop or a case. */
+function statementsIn(node: Record<string, unknown>): unknown[] {
+  return Object.values(node).flatMap((value) => {
+    if (Array.isArray(value)) return value.flatMap((item: Record<string, unknown>) => (item?.Cmd ? [item] : item && typeof item === "object" ? statementsIn(item) : []))
+    return value && typeof value === "object" ? statementsIn(value as Record<string, unknown>) : []
+  })
+}
+
+/** Every variable the script sets, however: a prefix, a plain assignment, export, declare. */
+export function extractAllAssigns(node: unknown, vars?: LiteralVars): AssignInfo[] {
+  if (!node || typeof node !== "object") return []
+  if (Array.isArray(node)) return node.flatMap((item) => extractAllAssigns(item, vars))
+  const n = node as Record<string, unknown>
+  const assigns = [n.Assigns, n.Type === "DeclClause" ? n.Args : []].flatMap((list) => (Array.isArray(list) ? (list as Array<Record<string, unknown>>) : []))
+  const own = assigns.flatMap((a) => {
+    const name = (a.Name as Record<string, unknown> | undefined)?.Value as string | undefined
+    if (!name || a.Naked) return []   // `export X` sets nothing
+    return [{ name, value: a.Value ? extractWordValue(a.Value as Record<string, unknown>, vars) ?? "" : "" }]
+  })
+  return [...own, ...Object.values(n).flatMap((v) => extractAllAssigns(v, vars))]
+}
+
 function leftmostCommand(node: unknown, vars?: LiteralVars): CommandInfo | null {
   if (!node || typeof node !== "object") return null
 

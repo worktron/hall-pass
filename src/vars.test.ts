@@ -148,22 +148,22 @@ test("every form that makes bash evaluate arithmetic can write a variable the te
   expect(plain.filter((form) => writesUnnamed(parse(form)))).toEqual([])
 })
 
-test("VARIABLE_SET_TEST is the pinned shfmt's code for -v", () => {
-  expect((parse("[[ -v x ]]") as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }).Stmts[0]!.Cmd.X.Op).toBe(VARIABLE_SET_TEST)
+test("VARIABLE_SET_TEST is what the pinned shfmt writes for -v", () => {
+  expect((parse("[[ -v x ]]") as { Stmts: Array<{ Cmd: { X: { Op: string } } }> }).Stmts[0]!.Cmd.X.Op).toBe(VARIABLE_SET_TEST)
 })
 
-test("TRANSFORM is the pinned shfmt's code for the @ of ${X@P}", () => {
-  const arg = (parse(": ${X@P}") as { Stmts: Array<{ Cmd: { Args: Array<{ Parts: Array<{ Exp: { Op: number } }> }> } }> }).Stmts[0]!.Cmd.Args[1]!
+test("TRANSFORM is what the pinned shfmt writes for the @ of ${X@P}", () => {
+  const arg = (parse(": ${X@P}") as { Stmts: Array<{ Cmd: { Args: Array<{ Parts: Array<{ Exp: { Op: string } }> }> } }> }).Stmts[0]!.Cmd.Args[1]!
   expect(arg.Parts[0]!.Exp.Op).toBe(TRANSFORM)
 })
 
-test("ARITHMETIC_TESTS are the pinned shfmt's codes for -eq -ne -le -ge -lt -gt", () => {
+test("ARITHMETIC_TESTS are what the pinned shfmt writes for -eq -ne -le -ge -lt -gt", () => {
   const codes = ["-eq", "-ne", "-le", "-ge", "-lt", "-gt"].map((op) => {
-    const ast = parse(`[[ 1 ${op} 2 ]]`) as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }
+    const ast = parse(`[[ 1 ${op} 2 ]]`) as { Stmts: Array<{ Cmd: { X: { Op: string } } }> }
     return ast.Stmts[0]!.Cmd.X.Op
   })
-  expect(new Set(codes)).toEqual(new Set(ARITHMETIC_TESTS))
-  expect(ARITHMETIC_TESTS.has((parse("[[ a == b ]]") as { Stmts: Array<{ Cmd: { X: { Op: number } } }> }).Stmts[0]!.Cmd.X.Op)).toBe(false)
+  expect(new Set<unknown>(codes)).toEqual(new Set(ARITHMETIC_TESTS))
+  expect(ARITHMETIC_TESTS.has((parse("[[ a == b ]]") as { Stmts: Array<{ Cmd: { X: { Op: string } } }> }).Stmts[0]!.Cmd.X.Op)).toBe(false)
 })
 
 describe("known variables in the words every rule reads", () => {

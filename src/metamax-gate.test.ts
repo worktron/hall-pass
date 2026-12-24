@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { codexOutput } from "./codex.ts"
 import { DEFAULT_CONFIG } from "./config.ts"
 import { decide, findShfmt, type HookDecision } from "./decide.ts"
+import { MAX_VARIANTS } from "./values.ts"
 import type { DecisionEntry } from "./audit.ts"
 import { GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 
@@ -93,6 +94,7 @@ const writes: Record<string, string[]> = {
     // More ways than are tried: the ones that name a method come first.
     `for h in ${Array.from({ length: 40 }, (_, i) => i).join(" ")}; do for m in GET PUT; do curl -H "x: $h" -X $m ${GATE}; done; done`,
     `for p in agent gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
+    `for p in ${Array.from({ length: 40 }, (_, i) => `p${i}`).join(" ")} gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
     `for p in /api/settings/agent /api/settings/gate; do curl -X PUT localhost:6201$p; done`,
     `api() { curl -s "$@"; }; api -X PUT ${GATE}`,
     `put() { curl -X PUT "localhost:6201$1" -d "$2"; }; put /api/settings/gate ${BODY}`,
@@ -255,7 +257,7 @@ describe("a line that may write it, in a part nobody can read, is a judgment cal
     `curl --paralle ${GATE}`,
     `curl -X GET ${GATE} -K more.cfg`,
     // More values than are tried one by one.
-    `for p in ${Array.from({ length: 40 }, (_, i) => `p${i}`).join(" ")} gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
+    `for p in ${Array.from({ length: MAX_VARIANTS + 8 }, (_, i) => `p${i}`).join(" ")} gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
     `printf '${GATE}' | xargs curl -X PUT -d x`,
     `curl -K - <<'EOF'\nurl = ${GATE}\nrequest = PUT\nEOF`,
   ]

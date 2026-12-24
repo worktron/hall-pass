@@ -106,6 +106,8 @@ export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, 
 function placesOf(start: string[] | null, ast: unknown, commands: CommandInfo[]): string[] | null {
   const targets: string[] = []
   for (const cmd of commands) {
+    // An eval that names cd may move the line anywhere.
+    if (cmd.name === "eval" && !cmd.landingEval && cmd.args.some((a) => /\b(?:cd|pushd|popd)\b/.test(a))) return null
     const target = dirChange(cmd)
     if (target === undefined) continue
     if (target === null) return null
@@ -157,28 +159,39 @@ function dirChange(raw: CommandInfo): string | null | undefined {
 }
 
 /**
- * True when the whole script is one `cd /dir && …` chain: a single statement
- * whose left spine is `&&` all the way down to a plain `cd` or `pushd`, with
- * nothing negated or backgrounded on the way. Nothing in it runs unless the
- * cd succeeded. The caller has already checked the cd's target.
+ * True when the whole script is one `cd /dir && …` chain, with nothing but
+ * plain assignments (`S=/dir; cd $S && …`) before it: `&&` all the way from a
+ * plain `cd` or `pushd`, with nothing negated or backgrounded on the way.
+ * Nothing in it runs unless the cd succeeded. The caller has already checked
+ * the cd's target.
  */
 function leadsWithCd(ast: unknown): boolean {
   const stmts = (ast as Node | null)?.Stmts
-  if (!Array.isArray(stmts) || stmts.length !== 1) return false
-  let stmt = stmts[0] as Node
+  if (!Array.isArray(stmts)) return false
+  const last = stmts.findIndex((stmt) => !isAssignment(stmt as Node))
+  if (last < 0 || last !== stmts.length - 1) return false
+  let stmt = stmts[last] as Node
+  const chain: Node[] = []
   for (;;) {
     if (stmt.Negated || stmt.Background || stmt.Coprocess) return false
     const cmd = stmt.Cmd as Node | undefined
-    if (!cmd) return false
-    if (cmd.Type === "BinaryCmd") {
-      if (cmd.Op !== BINARY.and) return false
-      stmt = cmd.X as Node
-      continue
-    }
-    if (cmd.Type !== "CallExpr") return false
-    const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
-    return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
+    if (cmd?.Type !== "BinaryCmd") break
+    if (cmd.Op !== BINARY.and) return false
+    chain.unshift(cmd.Y as Node)
+    stmt = cmd.X as Node
   }
+  const cmd = [stmt, ...chain].find((s) => !isAssignment(s))?.Cmd as Node | undefined
+  if (cmd?.Type !== "CallExpr") return false
+  const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
+  return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
+}
+
+/** A statement that only sets variables. Not HOME, which `cd ~/x` reads. */
+function isAssignment(stmt: Node): boolean {
+  const cmd = stmt.Cmd as Node | undefined
+  if (cmd?.Type !== "CallExpr" || (cmd.Args as unknown[] | undefined)?.length || stmt.Negated || stmt.Background || stmt.Coprocess) return false
+  const assigns = (cmd.Assigns as Array<{ Name?: { Value?: string } }> | undefined) ?? []
+  return assigns.length > 0 && assigns.every((a) => a.Name?.Value !== "HOME")
 }
 
 /**

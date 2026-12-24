@@ -69,7 +69,7 @@ export function isSqliteDotCommandSafe(input: string): boolean {
   const trimmed = input.trim()
   if (!trimmed.startsWith(".")) return false
   // One line only — `.tables\nDROP TABLE users;` must not pass as ".tables".
-  if (trimmed.includes("\n")) return false
+  if (/[\n;]/.test(trimmed)) return false
 
   // Extract the command name: everything after . up to the first space
   const rest = trimmed.slice(1)
@@ -79,12 +79,15 @@ export function isSqliteDotCommandSafe(input: string): boolean {
   return SAFE_SQLITE_DOT_COMMANDS.has(match[1]!.toLowerCase())
 }
 
+/** PRAGMAs whose argument says what to describe or check. */
+const DESCRIBING_PRAGMA = /^pragma\s+(?:\w+\.)?(?:table_x?info|table_list|index_x?info|index_list|foreign_key_(?:list|check)|integrity_check|quick_check)\s*\(/i
+
 /**
  * Check if a PRAGMA statement is read-only.
  *
- * PRAGMA comes in two forms:
+ * PRAGMA comes in three forms:
  *   PRAGMA name            — query (read-only)
- *   PRAGMA name(arg)       — query (read-only)
+ *   PRAGMA name(arg)       — query for the ones that describe arg, else a setter
  *   PRAGMA name = value    — setter (write)
  *
  * Returns true for queries, false for setters.
@@ -98,6 +101,8 @@ export function isSqlitePragmaReadOnly(input: string): boolean {
   // Must start with PRAGMA (case-insensitive)
   if (!/^pragma\s/i.test(cleaned)) return false
 
-  // If it contains '=', it's a setter
-  return !cleaned.includes("=")
+  // If it contains '=', it's a setter; another statement may follow a `;`.
+  if (/[=;]/.test(cleaned)) return false
+  // `PRAGMA name(value)` sets too, but for the ones that take what to describe.
+  return !cleaned.includes("(") || DESCRIBING_PRAGMA.test(cleaned)
 }

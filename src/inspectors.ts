@@ -7,10 +7,11 @@
  */
 
 import type { CommandInfo } from "./parser.ts"
-import { extractCommandInfos } from "./parser.ts"
+import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, readAst } from "./parser.ts"
+import { injectsCode } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
-import { checkGitCommand } from "./git.ts"
-import { DANGEROUS_ENV_VARS } from "./safelist.ts"
+import { checkGitCommand, gitRuns, branchAfter } from "./git.ts"
+import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { checkFilePath, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { landingsIn, scopeOf, type Scope } from "./places.ts"
@@ -64,6 +65,49 @@ function touches(name: string, path: string, operation: "read" | "write", ctx: E
   return allow(`${name}: ${operation}s an unprotected file`)
 }
 
+/** The command a wrapper runs, reading the wrapper's own input. */
+export function named(words: string[], assigns: CommandInfo["assigns"], outer: CommandInfo): CommandInfo {
+  const name = words[0]!.split("/").pop()!
+  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }) }
+}
+
+/** Severity order: a hard stop, a judgment call, an unknown command, a nudge, an allow. */
+const RANK = (r: EvalResult): number => (r.decision === "prompt" ? (r.hard ? 4 : 3) : r.decision === "pass" ? 2 : r.decision === "feedback" ? 1 : 0)
+const worst = (results: EvalResult[], otherwise: EvalResult): EvalResult => results.reduce((a, b) => (RANK(b) > RANK(a) ? b : a), otherwise)
+
+/** A script inside a command (bash -c, eval, git rebase --exec), judged by every rule the line itself gets; null when it does not parse. */
+function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalResult | null {
+  const proc = Bun.spawnSync([ctx.shfmtBin, "-ln", "bash", "--tojson"], { stdin: Buffer.from(script) })
+  if (proc.exitCode !== 0) return null
+  let ast: unknown
+  try { ast = readAst(proc.stdout.toString()) } catch { return null }
+  const commands = extractCommandInfos(ast)
+  const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script))
+  const results: EvalResult[] = []
+  for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
+    const decision = checkFilePath(redirect.path, redirect.op, ctx.config)
+    if (!decision.allowed) results.push({ decision: "prompt", reason: `redirect-blocked: ${decision.reason}`, message: `Redirect targets ${decision.reason}`, hard: true })
+  }
+  for (const target of extractPipeTargets(ast)) {
+    if (PIPE_SHELLS.has(target.name) && !ignoresPipedInput(target, inner.scope)) results.push({ decision: "prompt", reason: `pipe to ${target.name}`, message: `Piping into "${target.name}" executes arbitrary piped content as code`, hard: true })
+  }
+  for (const { name, value } of extractAllAssigns(ast)) {
+    if (injectsCode(name, value)) results.push({ decision: "prompt", reason: `dangerous env: ${name}`, message: `Sets dangerous variable "${name}"`, hard: true })
+  }
+  return worst([...results, ...commands.map((c) => inner.evaluate(c))], safe)
+}
+
+/** The script of `npx -c`, judged as `bash -c` is. */
+function npmScript({ name, args }: CommandInfo, from: number, ctx: EvalContext): EvalResult {
+  // npx hands every word from the package's name on to the package.
+  const takesValue = /^(?:-p|--package|-w|--workspace|--registry|--cache|--userconfig|-c|--call)$/
+  const end = args.findIndex((a, i) => i >= from && (a === "--" || (name === "npx" && !a.startsWith("-") && !takesValue.test(args[i - 1]!))))
+  const at = args.findIndex((a, i) => i >= from && (end < 0 || i < end) && /^(?:-c|--call)(?:=|$)/.test(a))
+  if (at < 0) return allow(`${name}: safe`)
+  const script = args[at]!.includes("=") ? args[at]!.slice(args[at]!.indexOf("=") + 1) : args[at + 1] ?? ""
+  return judgeScript(script, ctx, allow(`${name}: script is safe`)) ?? prompt(`${name}: -c script parse failed`, `Could not parse the "${name} -c" script`)
+}
+
 /** AXe commands that read or touch one device's screen. */
 const AXE_SCREEN_COMMANDS = new Set([
   "describe-ui", "displays", "screenshot",
@@ -109,6 +153,7 @@ function parseXargs(args: string[]): { command: string[]; replace?: string; repl
     if (arg.startsWith("--")) {
       if (arg === "--replace") replace = "{}"
       else if (arg.startsWith("--replace=")) replace = arg.slice("--replace=".length)
+      else if (/^--(?:arg-file|delimiter|max-args|max-chars|max-procs|process-slot-var)$/.test(arg)) i++
       continue
     }
     if (!arg.startsWith("-") || arg === "-") return { command: args.slice(i), replace, replaceWhole }
@@ -336,9 +381,20 @@ export const INSPECTORS: Record<string, Inspector> = {
   // -- Version control --
 
   git: (cmdInfo, ctx) => {
-    const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd: ctx.cwd }, ctx.strictPlaceholders)
-    if (decision.safe) return allow("git: safe")
-    return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
+    // Judged from every folder the line could stand in; GIT_DIR could name any repository.
+    const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => a.name === "GIT_DIR" || a.name === "GIT_WORK_TREE")
+    const before = ctx.pipelineCommands.slice(0, ctx.pipelineCommands.findIndex((c) => c.args.join("\0") === cmdInfo.args.join("\0")))
+    const standsOn = before.filter((c) => c.name === "git").map((c) => branchAfter(c.args)).findLast((b) => b !== undefined)
+    const places = elsewhere ? [undefined] : ctx.scope.places ?? [undefined]
+    const results = places.map((cwd): EvalResult => {
+      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, standsOn }, ctx.strictPlaceholders)
+      if (decision.safe) return allow("git: safe")
+      return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
+    })
+    const runs = gitRuns(cmdInfo.args)
+    for (const script of runs.scripts) results.push(judgeScript(script, ctx, allow("git: safe")) ?? prompt("git: --exec script", "git rebase --exec runs a script hall-pass cannot parse"))
+    if (runs.command) results.push(ctx.evaluate({ name: runs.command[0]!, args: runs.command, assigns: [] }))
+    return worst(results, allow("git: safe"))
   },
 
   // -- Commands that proxy other commands --
@@ -406,27 +462,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (cmdInfo.landingEval) return allow("eval: metamax landing variables")
     // eval concatenates all args and re-parses — parse with shfmt
     const script = args.slice(1).join(" ")
-    const proc = Bun.spawnSync([ctx.shfmtBin, "-ln", "bash", "--tojson"], {
-      stdin: Buffer.from(script),
-    })
-    if (proc.exitCode !== 0) {
-      return prompt("eval: script parse failed", `Could not parse "eval" script`)
-    }
-    let ast: unknown
-    try {
-      ast = JSON.parse(proc.stdout.toString())
-    } catch {
-      return prompt("eval: JSON parse failed", `Could not parse "eval" script`)
-    }
-    const subCommands = extractCommandInfos(ast)
-    if (subCommands.length === 0) return allow("eval: no commands")
     // eval runs in this shell: its cds and TMPDIR writes add to the line's.
-    const inner = ctx.within(scopeOf(ctx.scope, ast, subCommands, script))
-    for (const subCmd of subCommands) {
-      const result = inner.evaluate(subCmd)
-      if (result.decision !== "allow") return result
-    }
-    return allow("eval: all commands safe")
+    return judgeScript(script, ctx, allow("eval: all commands safe")) ?? prompt("eval: script parse failed", `Could not parse "eval" script`)
   },
 
   exec: (cmdInfo, ctx) => {
@@ -439,7 +476,7 @@ export const INSPECTORS: Record<string, Inspector> = {
       if (arg === "-a") { i++; continue }
       // First non-flag arg is the command to run
       const subArgs = args.slice(i)
-      const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns: [] }
+      const subCmd: CommandInfo = named(subArgs, cmdInfo.assigns, cmdInfo)
       return ctx.evaluate(subCmd)
     }
     return allow("exec: no command found")
@@ -472,6 +509,11 @@ export const INSPECTORS: Record<string, Inspector> = {
         if (arg.startsWith("-u") || arg.startsWith("--unset=")) continue
         // `--` ends the flags; assignments and then the command follow.
         if (arg === "--") { afterDashes = true; continue }
+        const split = arg.match(/^(?:-S|--split-string=?)([^]*)$/)
+        if (split) {
+          const inside = judgeScript([split[1] || args[++i] || "", ...args.slice(i + 1)].join(" "), ctx, allow("env: safe"))
+          if (inside?.decision === "prompt" && inside.hard) return inside
+        }
         const mentionsOp = args.some((a) => a.includes("op://") || /(^|[\s"'/=;&|(])op([\s"';&|)]|$)/.test(a))
         return { decision: "prompt", reason: `env: ${arg}`, message: `"env ${arg}" runs a command hall-pass does not follow`, hard: mentionsOp }
       }
@@ -479,8 +521,8 @@ export const INSPECTORS: Record<string, Inspector> = {
       // VAR=val assignment — check for dangerous vars
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) {
         const varName = arg.split("=")[0]!
-        if (DANGEROUS_ENV_VARS.has(varName)) {
-          return prompt(`env: dangerous var ${varName}`, `Sets dangerous variable "${varName}"`)
+        if (DANGEROUS_ENV_VARS.has(varName) || injectsCode(varName, arg.slice(varName.length + 1))) {
+          return { decision: "prompt", reason: `env: dangerous var ${varName}`, message: `Sets dangerous variable "${varName}"`, hard: injectsCode(varName, arg.slice(varName.length + 1)) }
         }
         assigns.push({ name: varName, value: arg.slice(varName.length + 1) })
         continue
@@ -488,7 +530,7 @@ export const INSPECTORS: Record<string, Inspector> = {
 
       // First non-flag, non-assignment arg is the command
       const subArgs = args.slice(i)
-      const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns }
+      const subCmd: CommandInfo = named(subArgs, assigns, cmdInfo)
       return ctx.evaluate(subCmd)
     }
 
@@ -504,11 +546,11 @@ export const INSPECTORS: Record<string, Inspector> = {
       // command -v / -V just prints command info (like which)
       if (arg === "-v" || arg === "-V") return allow("command: lookup")
       if (arg === "-p") continue // use default PATH
-      if (arg === "--") { i++; break }
+      if (arg === "--" && i + 1 < args.length) i++
 
       // First non-flag arg is the command to run
       const subArgs = args.slice(i)
-      const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns: [] }
+      const subCmd: CommandInfo = named(subArgs, cmdInfo.assigns, cmdInfo)
       return ctx.evaluate(subCmd)
     }
 
@@ -537,12 +579,13 @@ export const INSPECTORS: Record<string, Inspector> = {
   find: (cmdInfo, ctx) => {
     const args = cmdInfo.args
     // find is safe UNLESS it uses -exec, -execdir, -delete, or -ok
+    const results: EvalResult[] = []
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!
 
       // -delete and -ok always prompt (no sub-command to inspect)
       if (arg === "-delete") return prompt("find: -delete", `"find -delete" permanently removes matched files`)
-      if (arg === "-ok") return prompt("find: -ok", `"find -ok" executes a command on matched files`)
+      if (arg === "-ok" || arg === "-okdir") return prompt(`find: ${arg}`, `"find ${arg}" executes a command on matched files`)
 
       if (arg === "-exec" || arg === "-execdir") {
         // Extract sub-command: everything from next arg up to ; or +
@@ -558,11 +601,10 @@ export const INSPECTORS: Record<string, Inspector> = {
         const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns: [] }
         // -execdir runs the command in each match's directory: a relative path has no one place.
         const runner = arg === "-execdir" ? ctx.within({ ...ctx.scope, places: null }) : ctx
-        const result = runner.evaluate(subCmd)
-        if (result.decision !== "allow") return result
+        results.push(runner.evaluate(subCmd))
       }
     }
-    return allow("find: safe")
+    return worst(results, allow("find: safe"))
   },
 
   // fd only searches, unless -x, -X, --exec or --exec-batch runs a command on
@@ -726,6 +768,14 @@ export const INSPECTORS: Record<string, Inspector> = {
   sed: (cmdInfo, ctx) => {
     // sed only writes with in-place editing. Without it, nothing to check.
     const parsed = parseSedArgs(cmdInfo.args)
+    // GNU sed's `e` runs a command, and `w` writes a file, from inside the script.
+    for (const script of parsed.scripts) {
+      if (/(?:^|[;{}\n]|[\d$/])\s*e(?:\s|$)|s([^\w\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpiIm\d]*e/.test(script)) return prompt("sed: e command", "sed's e command runs a shell command")
+      for (const m of script.matchAll(/(?:^|[;{}\n]|[\d$/])\s*[wWrR]\s+([^\n;}]+)|\/[gpiIm\d]*w\s+([^\n;}]+)/g)) {
+        const decision = checkFilePath((m[1] ?? m[2])!.trim(), "write", ctx.config)
+        if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: sed ${decision.reason}`, message: `"sed" targets ${decision.reason}`, hard: true }
+      }
+    }
     if (!parsed.inPlace) return allow("sed: read-only")
 
     // "sed -i" does what the Edit tool does, so it gets the same two checks
@@ -752,11 +802,17 @@ export const INSPECTORS: Record<string, Inspector> = {
     return allow(`sed: -i on ${parsed.files.length} unprotected file(s)`)
   },
 
-  awk: (cmdInfo) => {
+  awk: (cmdInfo, ctx) => {
     // awk is safe UNLESS the script contains system() or getline
     for (const arg of cmdInfo.args) {
       if (arg.startsWith("-")) continue
       if (arg.includes("system(") || arg.includes("system (")) return prompt("awk: system()", "awk script calls system() to execute shell commands")
+      for (const m of arg.matchAll(/(?:>>?|<|getline\s*<)\s*"([^"]+)"/g)) {
+        const decision = checkFilePath(m[1]!, "write", ctx.config)
+        if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: awk ${decision.reason}`, message: `"awk" targets ${decision.reason}`, hard: true }
+      }
+      // Outside strings and patterns, one `|` pipes to a command.
+      if (/print/.test(arg) && /(?:^|[^|])\|(?!\|)&?\s*(?:""|[A-Za-z_])/.test(arg.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/(^|[~(,;{&|!\s])\/(?:[^/\\\n]|\\.)+\//g, "$1 "))) return prompt("awk: pipe to a command", "awk script pipes its output to a command")
       if (arg.includes("| getline") || arg.includes("|getline")) return prompt("awk: getline", "awk script uses getline which can execute commands")
     }
     return allow("awk: safe")
@@ -854,6 +910,9 @@ export const INSPECTORS: Record<string, Inspector> = {
       "build", "pull", "tag", "login", "logout",
       "compose", "container", "image",
     ])
+    if (args.slice(1).some((a, i, all) => (a === "prune" || (a === "rm" && all[i - 1] === "volume")))) return prompt("docker: deletes data", "Docker prune and volume rm delete data")
+    const starts = args.slice(1, 4).some((a) => a === "run" || a === "exec" || a === "create")
+    if (starts && args.some((a, i) => /^--(?:privileged(?:=true)?|cap-add.*|device.*|(?:pid|net|network|userns|ipc|uts)=host|security-opt.*)$/.test(a) || (/^--(?:pid|net|network|userns|ipc|uts)$/.test(args[i - 1] ?? "") && a === "host") || /^(?:--volume=|-v)?(?:\/|\/var\/run\/docker\.sock|\/run\/docker\.sock):/.test(a) || /(?:source|src)=(?:\/|\/var\/run\/docker\.sock)(?:,|$)/.test(a))) return prompt("docker: host access", "Docker gives the container access to the host")
     if (safeSubcmds.has(subcmd)) return allow(`docker: ${subcmd}`)
 
     if (subcmd === "run" || subcmd === "exec") {
@@ -1179,6 +1238,11 @@ export const INSPECTORS: Record<string, Inspector> = {
       return prompt(`aws s3: ${verb}`, `"aws s3 ${verb}" can modify or remove S3 objects`)
     }
 
+    // Reads that print a stored secret or a credential.
+    if (/^(?:get-secret-value|batch-get-secret-value|get-login-password|get-authorization-token)$/.test(verb) || (verb.startsWith("get-parameter") && args.includes("--with-decryption"))) {
+      return prompt(`aws ${service}: ${verb}`, `"aws ${service} ${verb}" prints a secret`)
+    }
+
     // sts: only allow info verbs; assume-role* and federation issue credentials
     if (service === "sts") {
       const safeSts = new Set([
@@ -1307,9 +1371,12 @@ export const INSPECTORS: Record<string, Inspector> = {
       // Skip redis-cli flags and their values
       if (arg === "-h" || arg === "-p" || arg === "-a" || arg === "-n" ||
           arg === "-u" || arg === "--user" || arg === "--pass" ||
+          arg === "-i" || arg === "-r" || arg === "-s" || arg === "-d" || arg === "-D" || arg === "--sni" || arg === "-t" ||
           arg === "--tls-cert" || arg === "--tls-key" || arg === "--tls-ca-cert") {
         i++; continue
       }
+      if (arg === "--eval") return prompt("redis-cli: --eval", "redis-cli --eval runs a script")
+      if (arg.toLowerCase() === "client" && !/^(?:list|info|id|getname)$/i.test(args[i + 1] ?? "")) return prompt("redis-cli: client", "redis-cli client can disconnect clients")
       if (arg === "--tls" || arg === "--no-auth-warning" || arg === "--resp2" || arg === "--resp3") continue
       if (arg.startsWith("-")) continue
       // First positional is the Redis command
@@ -1395,6 +1462,25 @@ export const INSPECTORS: Record<string, Inspector> = {
     return prompt("crontab: unknown form", "Could not confirm this crontab invocation only reads")
   },
 
+  // `npx -c` and `npm exec -c` run a script; anything else they run is a package.
+  npx: (cmdInfo, ctx) => npmScript(cmdInfo, 1, ctx),
+  npm: (cmdInfo, ctx) => /^(?:exec|x)$/.test(cmdInfo.args[1] ?? "") ? npmScript(cmdInfo, 2, ctx) : allow("npm: safe"),
+
+  // GitHub writes that merge, delete or change what a repository holds.
+  gh: (cmdInfo) => {
+    const args = cmdInfo.args.slice(1)
+    const [group, verb] = args.filter((a) => !a.startsWith("-"))
+    const label = `${group} ${verb}`
+    if (/^(?:pr merge|repo (?:delete|archive|edit|rename)|release (?:delete|delete-asset)|(?:secret|variable) (?:set|delete)|ssh-key (?:add|delete)|gpg-key (?:add|delete)|workflow disable|ruleset .*|extension install|alias set)$/.test(label)) return prompt(`gh: ${label}`, `"gh ${label}" changes the repository on GitHub`)
+    if (group === "api") {
+      const at = args.findIndex((a) => /^(?:-X|--method)/.test(a))
+      const method = at < 0 ? (args.some((a) => /^(?:-f|-F|--field|--raw-field|--input)/.test(a)) && !args.includes("graphql") ? "POST" : "GET") : args[at]!.replace(/^(?:-X|--method)=?/, "") || (args[at + 1] ?? "")
+      const graphqlWrite = args.includes("graphql") && args.some((a) => /\bmutation\b/.test(a))
+      if (method.toUpperCase() !== "GET" || graphqlWrite) return prompt("gh: api write", "gh api changes something on GitHub")
+    }
+    return allow("gh: safe")
+  },
+
   // -- Cloud CLIs --
 
   gcloud: (cmdInfo) => {
@@ -1420,8 +1506,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     const positionals: string[] = []
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
-      if (arg === "--version" || arg === "-v") return allow("gcloud: version")
-      if (arg === "--help" || arg === "-h" || arg === "help") return allow("gcloud: help")
+      if (args.length === 2 && (arg === "--version" || arg === "-v")) return allow("gcloud: version")
+      if (arg === "--help" || arg === "-h" || (arg === "help" && positionals.length === 0)) return allow("gcloud: help")
       // Value-taking global flags — skip the value so it can't look like a verb.
       if (arg === "--project" || arg === "--account" || arg === "--format" ||
           arg === "--configuration" || arg === "--zone" || arg === "--region" ||
@@ -1456,7 +1542,7 @@ export const INSPECTORS: Record<string, Inspector> = {
 
   rclone: (cmdInfo) => {
     // rclone <subcommand> — sync/delete/purge can destroy remote or local data.
-    const args = cmdInfo.args
+    const args = cmdInfo.args.length === 2 ? cmdInfo.args : cmdInfo.args.filter((a) => !/^-v+$/.test(a))
     const sub = args[1]?.toLowerCase()
     if (!sub) return allow("rclone: no subcommand")
     if (sub === "--version" || sub === "-v" || sub === "version") return allow("rclone: version")
@@ -1954,35 +2040,5 @@ function judgeInlineScript(shell: string, script: string, ctx: EvalContext): Eva
     return prompt(`${shell}: xargs input in the script`, `"xargs" pastes its input into the "${shell} -c" script, where it runs as code`)
   }
 
-  // Parse the inline script with shfmt
-  const proc = Bun.spawnSync([ctx.shfmtBin, "-ln", "bash", "--tojson"], {
-    stdin: Buffer.from(script),
-  })
-
-  if (proc.exitCode !== 0) {
-    return prompt(`${shell}: -c script parse failed`, `Could not parse inline "${shell} -c" script`)
-  }
-
-  let ast: unknown
-  try {
-    ast = JSON.parse(proc.stdout.toString())
-  } catch {
-    return prompt(`${shell}: -c script JSON parse failed`, `Could not parse inline "${shell} -c" script`)
-  }
-
-  // Extract and evaluate all commands in the inline script
-  const subCommands = extractCommandInfos(ast)
-
-  if (subCommands.length === 0) {
-    return allow(`${shell} -c: no commands`)
-  }
-
-  // The script starts where the line is, with its environment, and may move on.
-  const inner = ctx.within(scopeOf(ctx.scope, ast, subCommands, script))
-  for (const subCmd of subCommands) {
-    const result = inner.evaluate(subCmd)
-    if (result.decision !== "allow") return result
-  }
-
-  return allow(`${shell} -c: all commands safe`)
+  return judgeScript(script, ctx, allow(`${shell} -c: all commands safe`)) ?? prompt(`${shell}: -c script parse failed`, `Could not parse inline "${shell} -c" script`)
 }

@@ -5,7 +5,9 @@ import {
   generateDefaultConfig,
   DEFAULT_PROTECTED_PATHS,
   DEFAULT_READ_ONLY_PATHS,
+  RULE_FILES,
   initConfig,
+  type HallPassConfig,
 } from "./config.ts";
 import { homedir } from "os";
 import { chmodSync } from "fs";
@@ -79,6 +81,7 @@ enabled = true
 
     expect(config.paths.read_only).toEqual([
       ...DEFAULT_READ_ONLY_PATHS,
+      ...RULE_FILES.map(expandTilde),
       "**/config/prod/**",
       configPath,
     ]);
@@ -183,25 +186,87 @@ enabled = true
     expect(config.debug.enabled).toBe(true);
   });
 
-  test("project-local .hall-pass extends safelist when next to .git/", async () => {
-    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
-
+  /** The config loaded from inside a repository whose .hall-pass holds `text`. */
+  async function loadInRepository(text: string, from = "."): Promise<HallPassConfig> {
     const repo = resolve(tmpDir, "repo");
     await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(
-      resolve(repo, ".hall-pass"),
-      `[commands]\nsafe = ["terraform"]\nsafe_scripts = ["**/scripts/audit/*"]\n`,
-    );
-
+    await mkdir(resolve(repo, from), { recursive: true });
+    await writeFile(resolve(repo, ".hall-pass"), text);
     const originalCwd = process.cwd();
     try {
-      process.chdir(repo);
-      const config = await loadConfig();
-      expect(config.commands.safe).toContain("terraform");
-      expect(config.commands.safe_scripts).toContain("**/scripts/audit/*");
+      process.chdir(resolve(repo, from));
+      return await loadConfig();
     } finally {
       process.chdir(originalCwd);
     }
+  }
+
+  test("a repository's .hall-pass adds protections, from any folder inside it", async () => {
+    const globalPath = resolve(tmpDir, "global.toml");
+    await writeFile(globalPath, `[paths]\nprotected = ["**/from-global"]\n`);
+    process.env.HALL_PASS_CONFIG = globalPath;
+    const config = await loadInRepository(
+      `[paths]\nprotected = ["**/from-project"]\nread_only = ["**/locked"]\nno_delete = ["**/kept"]\n\n[git]\nprotected_branches = ["release"]\n`,
+      "deep/subdir",
+    );
+    expect(config.paths.protected).toContain("**/from-global");
+    expect(config.paths.protected).toContain("**/from-project");
+    expect(config.paths.read_only).toContain("**/locked");
+    expect(config.paths.no_delete).toContain("**/kept");
+    expect(config.git.protected_branches).toContain("release");
+  });
+
+  test("a repository's .hall-pass cannot trust a command, move the log or turn a check off", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `[audit]\nkeep_days = 90\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    const config = await loadInRepository(`
+[commands]
+safe = ["terraform"]
+safe_scripts = ["**/scripts/audit/*"]
+db_clients = ["pgcli"]
+[git]
+safe_subcommands = ["filter-branch"]
+[audit]
+enabled = false
+path = "${tmpDir}/elsewhere/app.log"
+keep_days = 1
+[classifier]
+defer = false
+[codex]
+deny_hard_stops = false
+[op]
+readable_references = ["op://Private/bank/password"]
+readable_vaults = ["Private"]
+`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect(config).toEqual(await loadConfig());
+    expect(config.audit.keep_days).toBe(90);
+    expect(config.commands.safe).toEqual([]);
+  });
+
+  test("a setting of the wrong kind is dropped, not an error", async () => {
+    const configPath = resolve(tmpDir, "config.toml");
+    await writeFile(configPath, `
+commands = 7
+[git]
+protected_branches = "release"
+[paths]
+protected = [1, "**/kept", { a = 1 }]
+read_only = true
+[audit]
+enabled = "yes"
+path = 5
+[debug]
+enabled = 1
+`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    const config = await loadConfig();
+    expect(config.paths.protected).toContain("**/kept");
+    expect([...config.paths.protected, ...config.paths.read_only].every((p) => typeof p === "string")).toBe(true);
+    expect(config.git.protected_branches).toEqual([]);
+    expect(config.commands.safe).toEqual([]);
+    expect([config.audit.enabled, typeof config.audit.path, config.debug.enabled]).toEqual([true, "string", false]);
   });
 
   test("audit.keep_days defaults to 60 and the global config sets it", async () => {
@@ -242,44 +307,6 @@ enabled = true
       expect((await loadConfig()).audit.keep_days).toBe(0);
     } finally {
       chmodSync(configPath, 0o600);
-    }
-  });
-
-  test("a log a repository's .hall-pass moves is never pruned", async () => {
-    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
-    const repo = resolve(tmpDir, "repo");
-    await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(resolve(repo, ".hall-pass"), `[audit]\npath = "${tmpDir}/elsewhere/app.log"\n`);
-
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(repo);
-      const config = await loadConfig();
-      expect(config.audit.path).toBe(`${tmpDir}/elsewhere/app.log`);
-      expect(config.audit.keep_days).toBe(0);
-    } finally {
-      process.chdir(originalCwd);
-    }
-  });
-
-  test("a repository's .hall-pass cannot set audit.keep_days", async () => {
-    const configPath = resolve(tmpDir, "config.toml");
-    await writeFile(configPath, `[audit]\nkeep_days = 90\n`);
-    process.env.HALL_PASS_CONFIG = configPath;
-
-    const repo = resolve(tmpDir, "repo");
-    await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(resolve(repo, ".hall-pass"), `[audit]\nkeep_days = 1\n\n[commands]\nsafe = ["terraform"]\n`);
-
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(repo);
-      const config = await loadConfig();
-      expect(config.audit.keep_days).toBe(90);
-      // The rest of the repository's file still applies.
-      expect(config.commands.safe).toContain("terraform");
-    } finally {
-      process.chdir(originalCwd);
     }
   });
 
@@ -324,28 +351,6 @@ enabled = true
     }
   });
 
-  test("a repository's .hall-pass cannot list readable references", async () => {
-    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
-
-    const repo = resolve(tmpDir, "repo-with-op");
-    await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(
-      resolve(repo, ".hall-pass"),
-      `[commands]\nsafe = ["terraform"]\n\n[op]\nreadable_references = ["op://Private/bank/password"]\nreadable_vaults = ["Private"]\n`,
-    );
-
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(repo);
-      const config = await loadConfig();
-      expect(config.commands.safe).toContain("terraform");
-      expect(config.op.readable_references).toEqual([]);
-      expect(config.op.readable_vaults).toEqual([]);
-    } finally {
-      process.chdir(originalCwd);
-    }
-  });
-
   test("project-local .hall-pass without sibling .git/ is ignored", async () => {
     process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
 
@@ -353,63 +358,19 @@ enabled = true
     await mkdir(notARepo, { recursive: true });
     await writeFile(
       resolve(notARepo, ".hall-pass"),
-      `[commands]\nsafe = ["evil"]\n`,
+      `[paths]\nprotected = ["**/stray"]\n`,
     );
 
     const originalCwd = process.cwd();
     try {
       process.chdir(notARepo);
       const config = await loadConfig();
-      expect(config.commands.safe).not.toContain("evil");
+      expect(config.paths.protected).not.toContain("**/stray");
     } finally {
       process.chdir(originalCwd);
     }
   });
 
-  test("project-local .hall-pass found by walking up from a nested cwd", async () => {
-    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "no-global.toml");
-
-    const repo = resolve(tmpDir, "nested-repo");
-    await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(
-      resolve(repo, ".hall-pass"),
-      `[commands]\nsafe = ["ansible"]\n`,
-    );
-    const deep = resolve(repo, "deep", "subdir");
-    await mkdir(deep, { recursive: true });
-
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(deep);
-      const config = await loadConfig();
-      expect(config.commands.safe).toContain("ansible");
-    } finally {
-      process.chdir(originalCwd);
-    }
-  });
-
-  test("project-local entries layer on top of global ones", async () => {
-    const globalPath = resolve(tmpDir, "global.toml");
-    await writeFile(globalPath, `[commands]\nsafe = ["from-global"]\n`);
-    process.env.HALL_PASS_CONFIG = globalPath;
-
-    const repo = resolve(tmpDir, "layered-repo");
-    await mkdir(resolve(repo, ".git"), { recursive: true });
-    await writeFile(
-      resolve(repo, ".hall-pass"),
-      `[commands]\nsafe = ["from-project"]\n`,
-    );
-
-    const originalCwd = process.cwd();
-    try {
-      process.chdir(repo);
-      const config = await loadConfig();
-      expect(config.commands.safe).toContain("from-global");
-      expect(config.commands.safe).toContain("from-project");
-    } finally {
-      process.chdir(originalCwd);
-    }
-  });
 });
 
 describe("expandTilde", () => {
