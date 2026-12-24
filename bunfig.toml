@@ -1,7 +1,4 @@
 [test]
-# Raise the per-test timeout (bun default is 5000ms). The hook integration
-# tests spawn a fresh `bun src/hook.ts` per case; under machine load a cold
-# spawn can exceed 5s and flake. bun does NOT honor a `timeout` key here, and on
-# 1.5.0 the preload's setDefaultTimeout(20s) reaches only the first test file, so
-# package.json's test script passes --timeout: run `bun run test`.
+# Checks the parser and sets the per-test limit; src/test-setup.ts says why, and
+# why the limit is also in package.json's test script: run `bun run test`.
 preload = "./src/test-setup.ts"
