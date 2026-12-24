@@ -25,6 +25,7 @@
  *   ask, soft PreToolUse: a systemMessage carrying hall-pass's reason, so
  *             the user sees why before Codex's native prompt.
  *             PermissionRequest: nothing — the native prompt stands.
+ *   deny      PreToolUse: deny.  PermissionRequest: deny. Whatever the config says.
  *   pass      nothing on either event.
  *
  * Hard stops are the class Claude Code would never auto-approve either:
@@ -50,7 +51,7 @@ export const CODEX_TOOLS = new Set(["Bash", "apply_patch"])
  * (exit 0 with no output: "no opinion", Codex continues its normal flow).
  */
 export function codexOutput(event: CodexEvent, decision: HookDecision, config: HallPassConfig): Record<string, unknown> | null {
-  const deny = decision.decision === "ask" && decision.hard === true && config.codex.deny_hard_stops
+  const deny = decision.decision === "deny" || (decision.decision === "ask" && decision.hard === true && config.codex.deny_hard_stops)
 
   if (event === "PreToolUse") {
     switch (decision.decision) {
@@ -59,6 +60,7 @@ export function codexOutput(event: CodexEvent, decision: HookDecision, config: H
         return null
       case "feedback":
         return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: decision.suggestion } }
+      case "deny":
       case "ask":
         if (deny) {
           return {
@@ -78,6 +80,7 @@ export function codexOutput(event: CodexEvent, decision: HookDecision, config: H
     case "allow":
     case "feedback":
       return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }
+    case "deny":
     case "ask":
       if (deny) {
         return {

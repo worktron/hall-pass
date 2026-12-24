@@ -25,6 +25,7 @@ import { metamaxHomeOf, rootScope, scopeOf } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { detectExfilDomain } from "./network.ts"
+import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { possibleValues, substitute, hasPlaceholder, MAX_VARIANTS, type PossibleValues } from "./values.ts"
 import type { CommandInfo } from "./parser.ts"
@@ -39,6 +40,8 @@ export type HookDecision =
    * (Codex, see codex.ts) turn them into a deny.
    */
   | { decision: "ask"; reason: string; message: string; hard?: boolean }
+  /** Refused, in every mode and on every host: nobody is asked, and the agent is told why. Only for what no agent may do, whoever it asks (metamax-gate.ts). */
+  | { decision: "deny"; reason: string; message: string }
   | { decision: "pass"; reason: string }
 
 /** The reason a decision gives. A nudge's is its suggestion, which is what the audit log records for it. */
@@ -50,6 +53,7 @@ const allow = (reason: string): HookDecision => ({ decision: "allow", reason })
 const feedback = (suggestion: string): HookDecision => ({ decision: "feedback", suggestion })
 const prompt = (reason: string, message: string): HookDecision => ({ decision: "ask", reason, message })
 const hardStop = (reason: string, message: string): HookDecision => ({ decision: "ask", reason, message, hard: true })
+const refuse = (reason: string, message: string): HookDecision => ({ decision: "deny", reason, message })
 const pass = (reason: string): HookDecision => ({ decision: "pass", reason })
 
 export interface DecideDeps {
@@ -70,6 +74,8 @@ export interface DecideDeps {
   metamaxHome?: string
   /** The hook's own LANDING_SCRIPTS, normally unset: what `$LANDING_SCRIPTS` holds when the landing eval set nothing (vars.ts). */
   landingScripts?: string
+  /** The hook's own METAMAX_PORT: where metamax's node answers when it is not on 6201 (metamax-gate.ts). */
+  metamaxPort?: string
 }
 
 /**
@@ -232,6 +238,15 @@ export async function decide(
     return prompt("shfmt json failed", "Could not parse command")
   }
 
+  // -- Refusals, ahead of every check that asks: a yes to that question would run the whole line --
+
+  const gate = gateWrite(ast, command, { shfmtBin, port: deps.metamaxPort })
+  if (gate === "write") {
+    debug("metamax-gate", gate)
+    audit.log({ tool: "Bash", input: command, decision: "block", reason: GATE_REASON, layer: "metamax-gate" })
+    return refuse(GATE_REASON, GATE_MESSAGE)
+  }
+
   // -- Pre-parse checks (on raw command string) --
 
   const secret = detectSecret(command)
@@ -270,7 +285,9 @@ export async function decide(
   // where a protected check looks is a judgment call, held here until every
   // command has had its chance at a hard stop.
   const values = possibleValues(ast, {}, landingEvals)
-  let unreadable: { reason: string; message: string } | null = null
+  let unreadable: { reason: string; message: string } | null = gate === "unclear"
+    ? { reason: "metamax-gate: may write /api/settings/gate", message: "This may change who reviews the commands of every thread metamax starts, and part of it is held where hall-pass cannot read it" }
+    : null
 
   const redirects = extractRedirects(ast, known)
   debug("redirects", redirects)
