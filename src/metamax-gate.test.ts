@@ -1,7 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
-import { tmpdir } from "os"
-import { resolve } from "path"
+import { describe, expect, test } from "bun:test"
 import { codexOutput } from "./codex.ts"
 import { DEFAULT_CONFIG } from "./config.ts"
 import { decide, findShfmt, type HookDecision } from "./decide.ts"
@@ -36,6 +33,17 @@ const writes: Record<string, string[]> = {
     `curl -X PUT --request-target /api/settings/gate localhost:6201/`,
     `curl -X PUT --connect-to localhost:9:localhost:6201 localhost:9/api/settings/gate`,
     `/usr/bin/curl -X PUT ${GATE}`,
+    `curl -X PUT -x '' ${GATE} -d x`,
+    `curl -X PUT -u "" ${GATE}`,
+    `curl -X PUT --noproxy '' ${GATE}`,
+    `curl -d '' -X PUT ${GATE}`,
+    `curl --parallel ${GATE} -X PUT`,
+    `curl --netrc ${GATE} -X PUT`,
+    `curl -Z ${GATE} -X PUT`,
+    `curl -X GET -X PUT ${GATE}`,
+    `curl -X PUT $EXTRA ${GATE}`,
+    `curl -x localhost:6201 -X PUT http://example.com/api/settings/gate`,
+    `curl -X PUT --request-target http://localhost:6201/api/settings/gate localhost:6201`,
     `cu""rl -X P\UT ${GATE}`,
   ],
   "the node's addresses": [
@@ -48,6 +56,8 @@ const writes: Record<string, string[]> = {
     "curl -X PUT localhost:6201/api/settings/%67ate",
     "curl -X PUT localhost:6201/api/live/../settings/gate",
     "curl -X PUT localhost:6201/api/settings/{agent,gate}",
+    "curl -X PUT 'localhost:6201/api/{a,settings}/{b,gate}'",
+    "curl -X PUT localhost:6201/api/settings/{a,{b,gate}}",
     "curl -X PUT localhost:$METAMAX_PORT/api/settings/gate",
     'curl -X PUT "http://localhost:\${METAMAX_PORT:-6201}/api/settings/gate"',
   ],
@@ -82,6 +92,7 @@ const writes: Record<string, string[]> = {
     `eval "curl -X PUT ${GATE}"`,
     `bash <<'EOF'\ncurl -X PUT ${GATE}\nEOF`,
     `sh -c "bash -c 'curl -X PUT ${GATE}'"`,
+    "eval ".repeat(6) + `curl -X PUT ${GATE}`,
     `(cd /tmp; echo "$(curl -s -X PUT ${GATE})")`,
   ],
   "a body from elsewhere": [
@@ -96,6 +107,7 @@ const writes: Record<string, string[]> = {
     `wget -qO- --method PUT --body-file=b.json http://${GATE}`,
     `wget -e 'method = PUT' ${GATE}`,
     `wget -qO- ${GATE} --post-data=x`,
+    `wget --header "" ${GATE} --method=PUT`,
   ],
 }
 
@@ -149,6 +161,8 @@ describe("everything else stays allowed", () => {
     `curl -s ${GATE}`,
     `curl -s http://${GATE} | jq .gate`,
     `curl -X GET ${GATE}`,
+    `curl -x '' -s ${GATE}`,
+    `curl --parallel -s ${GATE}`,
     `curl -I ${GATE}`,
     `curl -G -d a=b ${GATE}`,
     `curl -d a=b --get ${GATE}`,
@@ -188,6 +202,10 @@ describe("a line that may write it, in a part nobody can read, is a judgment cal
     "curl -X PUT localhost:6201/api/settings/$NAME",
     `curl -X "$M" ${GATE}`,
     `curl $OPTS ${GATE}`,
+    `curl -X GET $OPTS ${GATE}`,
+    `curl -X GET ${GATE} -K more.cfg`,
+    // More values than are tried one by one.
+    `for p in ${Array.from({ length: 40 }, (_, i) => `p${i}`).join(" ")} gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
     `printf '${GATE}' | xargs curl -X PUT -d x`,
     `curl -K - <<'EOF'\nurl = ${GATE}\nrequest = PUT\nEOF`,
   ]
@@ -200,23 +218,9 @@ describe("a line that may write it, in a part nobody can read, is a judgment cal
   }
 })
 
-describe("the hook itself", () => {
-  const dir = mkdtempSync(resolve(tmpdir(), "hall-pass-gate-"))
-  afterAll(() => rmSync(dir, { recursive: true, force: true }))
-
-  test("answers deny with the reason, and records the block", async () => {
-    const config = resolve(dir, "config.toml")
-    const log = resolve(dir, "audit.jsonl")
-    writeFileSync(config, `[audit]\nenabled = true\npath = "${log}"\n`)
-    const input = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: `curl -X PUT ${GATE} -d ${BODY}` }, permission_mode: "auto", cwd: dir, tool_use_id: "toolu_gate" }
-    const run = Bun.spawnSync(["bun", resolve(import.meta.dir, "hook.ts")], {
-      stdin: Buffer.from(JSON.stringify(input)),
-      env: { ...process.env, HALL_PASS: "", HALL_PASS_CONFIG: config },
-    })
-    expect(run.exitCode).toBe(0)
-    expect(JSON.parse(run.stdout.toString())).toEqual({
-      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: GATE_MESSAGE },
-    })
-    expect(JSON.parse(readFileSync(log, "utf8").trim())).toMatchObject({ decision: "block", reason: GATE_REASON, tool_use_id: "toolu_gate" })
-  })
+test("an address made to be slow to read is still answered at once", async () => {
+  const many = "{a,b}".repeat(400)
+  expect((await judge(`curl -X PUT localhost:6201/api/settings/${many}`)).decision).toBe("pass")
+  expect((await judge(`curl -X PUT localhost:6201/${"$A/$B".repeat(2000)}`)).decision).toBe("allow")
+  expect((await judge(`curl -s ${"-H a:b ".repeat(4000)} ${GATE}`)).decision).toBe("allow")
 })

@@ -6,6 +6,7 @@ import { decide, type HookDecision } from "./decide.ts"
 import { getConfigPath, loadConfig, type HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
+import { GATE_MESSAGE } from "./metamax-gate.ts"
 
 const HOOK_PATH = new URL("./hook.ts", import.meta.url).pathname
 
@@ -988,6 +989,20 @@ describe("end-to-end binary (real spawn)", () => {
     expect(entry!.decision).toBe("prompt")
     expect(entry!.session).toBe("sess_smoke")
     expect(entry!.mode).toBe("acceptEdits")
+  })
+
+  test("a write to metamax's permission gate → deny with the reason, block audit entry", async () => {
+    const result = await spawnHook("Bash", { command: `curl -X PUT localhost:6201/api/settings/gate -d '{"gate":"harness"}'` }, {
+      hook_event_name: "PreToolUse",
+      tool_use_id: "toolu_smoke_gate",
+      permission_mode: "auto",
+    })
+    expect(result.exitCode).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: GATE_MESSAGE },
+    })
+    const entry = readSmokeAudit().find((e) => e.tool_use_id === "toolu_smoke_gate")
+    expect(entry).toMatchObject({ event: "decision", decision: "block", layer: "metamax-gate" })
   })
 
   test("PostToolUse → exit 0, no output, completed audit entry", async () => {

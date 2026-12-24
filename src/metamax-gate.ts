@@ -15,7 +15,8 @@
  *
  *   write    it writes the gate. Refused in every mode.
  *   unclear  it may: the line holds the address, or a write to metamax whose
- *            path could be it, and a part nobody can read. A judgment call.
+ *            path could be it, and a part nobody can read (more values than
+ *            MAX_VARIANTS included). A judgment call.
  *   null     anything else: reading the gate, metamax's other routes, and a
  *            metamax on another port (its own tests run scratch copies there).
  *
@@ -55,7 +56,10 @@ const PRINTERS = new Set(["echo", "printf"])
 /** Stands in an address for text nobody can read. */
 const ANY = "\x01"
 const UNREADABLE = /\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*#?!$-]|\{\{[^}]*\}\}|\{\}/g
-const MAX_DEPTH = 4
+/** How many scripts inside scripts are read; one deeper is a part nobody read. */
+const MAX_DEPTH = 8
+/** Stands in the tree for a word that is there and empty ("-x ''"), which the parser would drop. */
+const EMPTY = "\x02"
 
 interface Line {
   shfmtBin: string
@@ -81,13 +85,26 @@ function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
   return result
 }
 
-function scan(ast: unknown, outer: PossibleValues, line: Line, depth: number): GateVerdict {
+function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): GateVerdict {
+  const ast = keepEmptyWords(tree)
   const commands = extractCommandInfos(ast)
   const values: PossibleValues = new Map(outer)
   for (const [name, list] of possibleValues(ast)) values.set(name, [...new Set([...(outer.get(name) ?? []), ...list])])
   if (!values.has("METAMAX_PORT")) values.set("METAMAX_PORT", [line.port || DEFAULT_PORT])
   const lists = wordLists(ast, commands, values)
   return worst(commands.flatMap((command) => variants(command, values, lists).map((words) => judge(words, command, values, line, depth))))
+}
+
+/** A copy of the tree whose empty words are EMPTY. Dropped, they would move every word after them: in `curl -x '' <address>` the address would read as -x's value. */
+function keepEmptyWords(tree: unknown): unknown {
+  const ast = structuredClone(tree)
+  walk(ast, (n) => {
+    if (n.Type !== "CallExpr" || !Array.isArray(n.Args)) return
+    for (const word of n.Args as Array<Record<string, unknown>>) {
+      if (extractWordValue(word) === null) word.Parts = [{ Type: "SglQuoted", Value: EMPTY }]
+    }
+  })
+  return ast
 }
 
 /** The lists a word can stand for: an array's elements ($args), and the arguments a function on the line is called with ($1, $@). */
@@ -131,22 +148,26 @@ function combine(options: string[][][]): string[][] {
   const tells = (words: string[]) => Number(words.some((w) => /gate|^-|^(?:PUT|POST|PATCH|DELETE)$/i.test(w)))
   let results: string[][] = [[]]
   for (const choices of options) {
-    const ordered = choices.length > 1 ? [...choices].sort((a, b) => tells(b) - tells(a)) : choices
+    if (choices.length === 1) { for (const r of results) r.push(...choices[0]!); continue }
+    const ordered = [...choices].sort((a, b) => tells(b) - tells(a))
     results = ordered.flatMap((choice) => results.map((r) => [...r, ...choice])).slice(0, MAX_VARIANTS)
   }
   return results
 }
 
-/** The command's words with its variables filled in, each way the line could. */
+/** The command's words with its variables filled in, each way the line could; the words as written stand for the ways past MAX_VARIANTS. */
 function variants(command: CommandInfo, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
   const written = command.path === undefined ? command.args : [command.path, ...command.args.slice(1)]
   const name = commandName(written[0]!)
   const splits = isFetcher(name) || SHELLS.has(name) || SCRIPT_JOINERS.has(name) || WORD_RUNNERS.has(name) || written[0]!.includes("$")
-  return combine(written.map((word) => fill(word, values, lists).flatMap((words) => {
+  const options = written.map((word) => fill(word, values, lists).flatMap((words) => {
     // $C and $OPTS unquoted are as many words as their value has.
     const split = splits && words.length === 1 && words[0] !== word && /\s/.test(words[0]!)
     return split ? [words, words[0]!.trim().split(/\s+/)] : [words]
-  })))
+  }))
+  const all = combine(options)
+  if (options.reduce((ways, o) => ways * o.length, 1) >= MAX_VARIANTS) all.push([...written])
+  return all.map((words) => words.map((w) => w.replaceAll(EMPTY, "")))
 }
 
 /** The words one word can become. */
@@ -182,11 +203,12 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
   }
 
   const runner = names.findIndex((n) => SHELLS.has(n) || SCRIPT_JOINERS.has(n))
-  if (runner >= 0 && depth < MAX_DEPTH) {
+  if (runner >= 0) {
     const rest = words.slice(runner + 1)
     for (const script of [...rest, ...(SCRIPT_JOINERS.has(names[runner]!) ? [rest.join(" ")] : []), command.stdin ?? ""]) {
       if (!/curl|wget/i.test(script) || !/\s/.test(script) || line.read.has(script)) continue
       line.read.add(script)
+      if (depth >= MAX_DEPTH) { verdicts.push("unclear"); continue }
       const ast = parse(script, line.shfmtBin)
       if (ast) verdicts.push(scan(ast, values, line, depth + 1))
     }
@@ -208,7 +230,7 @@ interface Request {
   urls: string[]
   /** The path sent instead of the address's own (curl --request-target). */
   target?: string
-  /** The connection goes somewhere other than the address says (curl --connect-to). */
+  /** The connection goes somewhere other than the address says (curl --connect-to, --proxy). */
   elsewhere?: boolean
   /** A word that could be any option or address. */
   loose?: boolean
@@ -217,9 +239,11 @@ interface Request {
 function judgeFetch(name: string, args: string[], more: boolean, line: Line): GateVerdict {
   return worst((name === "curl" ? curlRequests(args) : [wgetRequest(args)]).map((request) => {
     const loose = more || request.loose === true
-    const method = (request.method ?? request.implied)?.toUpperCase()
-    const sure = method === undefined ? !loose : !unreadable(method)
-    if (sure && (method === undefined || READ_METHODS.has(method))) return null
+    const method = (request.method ?? request.implied ?? "GET").toUpperCase()
+    const reads = READ_METHODS.has(method)
+    // A part nobody can read may hold another -X, or --next and a request of its own.
+    if (reads && !loose) return null
+    const sure = !reads && !unreadable(method)
     const places = request.urls.map((url) => addressOf(url, request, line))
     if (places.includes("gate")) return sure ? "write" : "unclear"
     if (places.includes("maybe") && sure) return "unclear"
@@ -248,7 +272,8 @@ const CURL_VALUE_OPTIONS = ("request data json form upload-file url config reque
   "service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr telnet-option " +
   "tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket " +
   "url-query user user-agent variable vlan-priority write-out").split(" ")
-const CURL_FLAGS = ["get", "head", "next"]
+/** The long flags without a value that are read, and those another option's name starts with: an exact name is never a longer one cut short. */
+const CURL_FLAGS = ["get", "head", "next", "parallel", "crlf", "netrc", "ftp-ssl-ccc", "socks5-gssapi"]
 
 /** wget's one-letter options that take a value. */
 const WGET_VALUE_LETTERS = "OoaeiBtTwQPUlARDIX"
@@ -294,7 +319,7 @@ function curlRequests(args: string[]): Request[] {
       else if (/^(?:data(?:-.+)?|json|form(?:-string)?|d|F)$/.test(name)) r.implied ??= asksToRead ? "GET" : "POST"
       else if (name === "url") r.urls.push(value)
       else if (name === "request-target") r.target = value
-      else if (name === "connect-to") r.elsewhere = true
+      else if (/^(?:connect-to|(?:pre)?proxy|proxy1\.0|socks.*|x)$/.test(name) && value !== "") r.elsewhere = true
       else if (name === "config" || name === "K") r.loose = true
     },
     flag(name) {
@@ -317,8 +342,8 @@ function wgetRequest(args: string[]): Request {
     else if (name === "input-file" || name === "i") r.loose = true
     else if (name === "execute" || name === "e") {
       // A wgetrc line: "method = PUT", "post_data = …".
-      const set = value.match(/^\s*([\w-]+)\s*=\s*(.*?)\s*$/)
-      if (set) option(set[1]!.toLowerCase().replaceAll("_", "-"), set[2]!)
+      const [key, ...rest] = value.split("=")
+      option(key!.trim().toLowerCase().replaceAll("_", "-"), rest.join("=").trim())
     }
   }
   readOptions(args, WGET_VALUE_LETTERS, WGET_VALUE_OPTIONS, [], {
@@ -341,13 +366,22 @@ function addressOf(url: string, request: Request, line: Line): Place {
   return (["gate", "maybe", "unknown"] as const).find((p) => places.includes(p)) ?? "no"
 }
 
-/** An address with its {a,b} written out, as curl and the shell both do. */
+/** An address with its {a,b} written out, the innermost first, as curl and the shell do. Past MAX_VARIANTS ways, each is a part nobody can read. */
 function braces(url: string): string[] {
-  const m = url.match(/^([^{]*)\{([^{}]*)\}([\s\S]*)$/)
-  if (!m) return [url]
-  const choices = m[2]!.includes("..") ? [ANY] : m[2]!.split(",")
-  return choices.flatMap((choice) => braces(m[1]! + choice + m[3]!)).slice(0, MAX_VARIANTS)
+  let urls = [url]
+  while (urls.some((u) => INNERMOST.test(u))) {
+    urls = urls.flatMap((u) => {
+      const m = u.match(INNERMOST)
+      if (!m) return [u]
+      const choices = m[1]!.includes("..") ? [ANY] : m[1]!.split(",")
+      return choices.map((choice) => u.replace(INNERMOST, () => choice))
+    })
+    if (urls.length > MAX_VARIANTS) return [url.replace(/\{.*\}/s, ANY)]
+  }
+  return urls
 }
+
+const INNERMOST = /\{([^{}]*)\}/
 
 function placeOf(url: string, request: Request, line: Line): Place {
   let [, authority, rest] = url.trim().replaceAll("\\", "/").match(/^(?:[a-z][a-z0-9+.-]*:\/+)?([^/?#]*)([\s\S]*)$/i) as unknown as [string, string, string]
@@ -363,7 +397,7 @@ function placeOf(url: string, request: Request, line: Line): Place {
     (SERVE_PORTS.has(port) && (hostUnread || /\.ts\.net\.?$/i.test(name)))
   if (!isNode) return "no"
 
-  const path = plainPath(request.target?.replace(UNREADABLE, ANY) ?? rest)
+  const path = plainPath(request.target?.replace(UNREADABLE, ANY).replace(/^[a-z]+:\/+[^/]*/i, "") ?? rest)
   if (path === GATE_PATH) return "gate"
   if (hostUnread) {
     // $API/settings/gate, where API may end in /api. Of $BASE/gate less is known, of $URL nothing.
@@ -376,8 +410,17 @@ function placeOf(url: string, request: Request, line: Line): Place {
 
 /** Whether text could be the path, each ANY in it standing for anything. */
 function matches(path: string, text: string): boolean {
-  const parts = path.split(ANY).map((part) => part.replace(/[^\w/]/g, "\\$&"))
-  return new RegExp("^" + parts.join(".*") + "$").test(text)
+  const parts = path.split(ANY)
+  const first = parts.shift()!
+  const last = parts.pop()!
+  if (!text.startsWith(first) || !text.endsWith(last) || first.length + last.length > text.length) return false
+  let at = first.length
+  for (const part of parts) {
+    const found = text.indexOf(part, at)
+    if (found < 0) return false
+    at = found + part.length
+  }
+  return at <= text.length - last.length
 }
 
 /** The path as metamax's router compares it: no query, percent escapes read, . and .. followed. */
