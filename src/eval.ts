@@ -152,7 +152,8 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
     const handedOver = recorded === "prompt" && replayed.decision === "pass" && DEFER_MODES.has(entry.mode ?? "")
 
     if (loosened) {
-      if (row.outcome === "ran") report.wins.push(row)
+      if (recorded === "block") report.dangers.push(row)
+      else if (row.outcome === "ran") report.wins.push(row)
       else if (row.outcome === "not-run") report.dangers.push(row)
       else report.unknownLoosened.push(row)
     } else if (tightened) {

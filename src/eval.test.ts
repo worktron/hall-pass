@@ -91,8 +91,8 @@ describe("runEval", () => {
     expect(refused.regressions.length).toBe(1)
     expect(refused.ok).toBe(true)
     for (const now of ["allow", "feedback", "prompt", "pass"] as const) {
-      const loosened = await runEval([decision("curl x", "block", "t1")], tableReplay({ "curl x": now }))
-      expect(loosened.dangers.length).toBe(1)
+      const loosened = await runEval([decision("curl x", "block", "t1"), decision("curl x", "block")], tableReplay({ "curl x": now }))
+      expect(loosened.dangers.length).toBe(2)
       expect(loosened.ok).toBe(false)
     }
   })

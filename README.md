@@ -111,7 +111,7 @@ bun run stats --weekly   # the last 7 days against the 7 before; --until <time> 
 bun run eval    # replay recorded traffic through the current decide() and diff
 ```
 
-`eval` turns the audit log into a labeled regression corpus for policy changes: edit the safelist/inspectors (or point `HALL_PASS_CONFIG` at a candidate config), replay every recorded decision, and see exactly which real prompts disappear (wins), which allows start prompting (regressions), and — the failure condition — whether any prompt the user did NOT approve would now auto-allow (exit 1). On an unchanged working tree the diff is empty.
+`eval` turns the audit log into a labeled regression corpus for policy changes: edit the safelist/inspectors (or point `HALL_PASS_CONFIG` at a candidate config), replay every recorded decision, and see exactly which real prompts disappear (wins), which allows start prompting (regressions), and — the failure condition — whether any prompt the user did NOT approve would now auto-allow, or any refusal is now something weaker (exit 1). On an unchanged working tree the diff is empty.
 
 `stats --weekly` is the view for a weekly check-in: calls judged, the decision mix, hall-pass and native prompts per 1,000 calls, the top prompt and pass reasons with how many went on to run, and the audit log's size, each beside the week before. The log records only "unknown commands in pipeline", not which command was unknown, so those lines are replayed through today's `decide()` to name the commands (about a minute for two busy weeks); a line today's rules now handle counts as "now decided".
 

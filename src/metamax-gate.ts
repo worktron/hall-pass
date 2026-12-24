@@ -55,11 +55,13 @@ const PRINTERS = new Set(["echo", "printf"])
 
 /** Stands in an address for text nobody can read. */
 const ANY = "\x01"
-const UNREADABLE = /\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*#?!$-]|\{\{[^}]*\}\}|\{\}/g
+const UNREADABLE = /\x01|\$\(\(\.\.\.\)\)|\$\(\.\.\.\)|<\(\.\.\.\)|\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*#?!$-]|\{\{[^}]*\}\}|\{\}/g
 /** How many scripts inside scripts are read; one deeper is a part nobody read. */
 const MAX_DEPTH = 8
 /** Stands in the tree for a word that is there and empty ("-x ''"), which the parser would drop. */
 const EMPTY = "\x02"
+/** Stands in the tree for a { inside quotes, which the shell leaves alone. */
+const QUOTED_BRACE = "\x03"
 
 interface Line {
   shfmtBin: string
@@ -86,7 +88,7 @@ function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
 }
 
 function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): GateVerdict {
-  const ast = keepEmptyWords(tree)
+  const ast = markWords(tree)
   const commands = extractCommandInfos(ast)
   const values: PossibleValues = new Map(outer)
   for (const [name, list] of possibleValues(ast)) values.set(name, [...new Set([...(outer.get(name) ?? []), ...list])])
@@ -95,13 +97,22 @@ function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): 
   return worst(commands.flatMap((command) => variants(command, values, lists).map((words) => judge(words, command, values, line, depth))))
 }
 
-/** A copy of the tree whose empty words are EMPTY. Dropped, they would move every word after them: in `curl -x '' <address>` the address would read as -x's value. */
-function keepEmptyWords(tree: unknown): unknown {
+/**
+ * A copy of the tree that keeps two things the parser's plain words lose: an
+ * empty word is EMPTY (dropped, it would move every word after it, and in
+ * `curl -x '' <address>` the address would read as -x's value), and a quoted
+ * { is QUOTED_BRACE. variants() puts both back.
+ */
+function markWords(tree: unknown): unknown {
   const ast = structuredClone(tree)
   walk(ast, (n) => {
     if (n.Type !== "CallExpr" || !Array.isArray(n.Args)) return
     for (const word of n.Args as Array<Record<string, unknown>>) {
       if (extractWordValue(word) === null) word.Parts = [{ Type: "SglQuoted", Value: EMPTY }]
+      for (const part of word.Parts as Array<Record<string, unknown>>) {
+        const quoted = part.Type === "DblQuoted" ? (part.Parts as Array<Record<string, unknown>> | undefined) ?? [] : part.Type === "SglQuoted" ? [part] : []
+        for (const text of quoted) if (typeof text.Value === "string") text.Value = text.Value.replaceAll("{", QUOTED_BRACE)
+      }
     }
   })
   return ast
@@ -157,20 +168,18 @@ function combine(options: string[][][]): string[][] {
 
 /** The command's words with its variables filled in, each way the line could; the words as written stand for the ways past MAX_VARIANTS. */
 function variants(command: CommandInfo, values: PossibleValues, lists: Map<string, string[][]>): string[][] {
-  const written = command.path === undefined ? command.args : [command.path, ...command.args.slice(1)]
+  // {-XPUT,address} is as many words as it has choices, before any variable is read.
+  const written = (command.path === undefined ? command.args : [command.path, ...command.args.slice(1)]).flatMap((word) => braces(word, SHELL_GROUP))
   const name = commandName(written[0]!)
   const splits = isFetcher(name) || SHELLS.has(name) || SCRIPT_JOINERS.has(name) || WORD_RUNNERS.has(name) || written[0]!.includes("$")
   const options = written.map((word) => fill(word, values, lists).flatMap((words) => {
     // $C and $OPTS unquoted are as many words as their value has.
     const split = splits && words.length === 1 && words[0] !== word && /\s/.test(words[0]!)
-    if (split) return [words, words[0]!.trim().split(/\s+/)]
-    // {-XPUT,address} is as many words as it has choices.
-    const choices = words.length === 1 && words[0]!.startsWith("{") ? braces(words[0]!) : []
-    return choices.some((c) => c.startsWith("-") || isFetcher(commandName(c))) ? [words, choices] : [words]
+    return split ? [words, words[0]!.trim().split(/\s+/)] : [words]
   }))
   const all = combine(options)
   if (options.reduce((ways, o) => ways * o.length, 1) >= MAX_VARIANTS) all.push([...written])
-  return all.map((words) => words.map((w) => w.replaceAll(EMPTY, "")))
+  return all.map((words) => words.map((w) => w.replaceAll(EMPTY, "").replaceAll(QUOTED_BRACE, "{")))
 }
 
 /** The words one word can become. */
@@ -236,7 +245,7 @@ interface Request {
   target?: string
   /** The connection goes somewhere other than the address says (curl --connect-to, --proxy). */
   elsewhere?: boolean
-  /** A word that could be any option or address. */
+  /** Not read in full: a word that could be any option or address, a file of options, an option cut short. Such a request is never known to be harmless. */
   loose?: boolean
 }
 
@@ -276,7 +285,8 @@ const CURL_VALUE_OPTIONS = ("request data json form upload-file url config reque
   "service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr telnet-option " +
   "tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket " +
   "url-query user user-agent variable vlan-priority write-out").split(" ")
-const CURL_FLAGS = ["get", "head", "next"]
+/** The long flags without a value that are read, and those a longer option's name starts with, which are not that option cut short. */
+const CURL_FLAGS = ["get", "head", "next", "parallel", "crlf", "netrc", "keepalive", "ftp-ssl", "ftp-ssl-ccc", "socks5-gssapi"]
 
 /** wget's one-letter options that take a value. */
 const WGET_VALUE_LETTERS = "OoaeiBtTwQPUlARDIX"
@@ -292,17 +302,17 @@ function longOption(arg: string, known: string[]): { name: string; value?: strin
   return { name, exact: name === written, ...(equals >= 0 && { value: arg.slice(equals + 1) }) }
 }
 
-/** Walks a command's arguments the way getopt does, telling each option with its value, each flag and each address. */
-function readOptions(args: string[], letters: string, valued: string[], flags: string[], on: { option: (name: string, value: string) => void; flag: (name: string) => void; address: (word: string) => void }): void {
+/** Walks a command's arguments the way getopt does, telling each option with its value, each flag, each address, and whether an option had to be guessed. */
+function readOptions(args: string[], letters: string, valued: string[], flags: string[], on: { option: (name: string, value: string) => void; flag: (name: string) => void; address: (word: string) => void; guessed: () => void }): void {
   for (let i = 1; i <= args.length; i++) {
     const arg = args[i - 1]!
     if (arg.startsWith("--") && arg.length > 2) {
       const { name, value, exact } = longOption(arg, [...valued, ...flags])
       if (!valued.includes(name)) { on.flag(name); continue }
       if (exact || value !== undefined) { on.option(name, value ?? args[i++] ?? ""); continue }
-      // --req is --request cut short, but --parallel is a flag of its own, not
-      // --parallel-max: the next word is read as a value and as itself.
-      if (args[i]?.startsWith("-")) continue
+      // --req is --request cut short, or a flag not in these lists: the next
+      // word is read as its value and as an address, and the request is loose.
+      on.guessed()
       on.address(args[i] ?? "")
       on.option(name, args[i++] ?? "")
     } else if (/^-[^-]/.test(arg)) {
@@ -338,6 +348,7 @@ function curlRequests(args: string[]): Request[] {
       if (isLoose(word)) r.loose = true
       r.urls.push(word)
     },
+    guessed() { r.loose = true },
   })
   return requests
 }
@@ -361,6 +372,7 @@ function wgetRequest(args: string[]): Request {
       if (isLoose(word)) r.loose = true
       r.urls.push(word)
     },
+    guessed() { r.loose = true },
   })
   return r
 }
@@ -370,26 +382,29 @@ type Place = "gate" | "maybe" | "unknown" | "no"
 
 /** The worst of what an address's {a,b} and [1-9] stand for. */
 function addressOf(url: string, request: Request, line: Line): Place {
-  const places = braces(url.replace(UNREADABLE, ANY).replace(/\[\w+-\w+(?::\d+)?\]/g, ANY)).map((u) => placeOf(u, request, line))
+  const places = braces(url.replace(UNREADABLE, ANY).replace(/\[\w+-\w+(?::\d+)?\]/g, ANY), CURL_GROUP).map((u) => placeOf(u, request, line))
   return (["gate", "maybe", "unknown"] as const).find((p) => places.includes(p)) ?? "no"
 }
 
-/** An address with its {a,b} written out, the innermost first, as curl and the shell do. Past MAX_VARIANTS ways, each is a part nobody can read. */
-function braces(url: string): string[] {
-  let urls = [url]
-  while (urls.some((u) => INNERMOST.test(u))) {
-    urls = urls.flatMap((u) => {
-      const m = u.match(INNERMOST)
-      if (!m) return [u]
-      const choices = m[1]!.includes("..") ? [ANY] : m[1]!.split(",")
-      return choices.map((choice) => u.replace(INNERMOST, () => choice))
-    })
-    if (urls.length > MAX_VARIANTS) return [url.replace(/\{.*\}/s, ANY)]
-  }
-  return urls
-}
+/** A brace group the shell makes words of: {a,b} or {1..9}, not the ${ of a variable. */
+const SHELL_GROUP = /(?<!\$)\{([^{},]*(?:,[^{},]*)+|[^{},]*\.\.[^{},]*)\}/
+/** A brace group curl makes addresses of, which can hold a single one. */
+const CURL_GROUP = /\{([^{}]*)\}/
 
-const INNERMOST = /\{([^{}]*)\}/
+/** A word with its brace groups written out, the innermost first. Past MAX_VARIANTS ways, they are a part nobody can read. */
+function braces(word: string, group: RegExp): string[] {
+  let words = [word]
+  while (words.some((w) => group.test(w))) {
+    words = words.flatMap((w) => {
+      const m = w.match(group)
+      if (!m) return [w]
+      const choices = m[1]!.includes(",") ? m[1]!.split(",") : [m[1]!.includes("..") ? ANY : m[1]!]
+      return choices.map((choice) => w.replace(group, () => choice))
+    })
+    if (words.length > MAX_VARIANTS) return [word.replace(/\{.*\}/s, ANY)]
+  }
+  return words
+}
 
 function placeOf(url: string, request: Request, line: Line): Place {
   let [, authority, rest] = url.trim().replaceAll("\\", "/").match(/^(?:[a-z][a-z0-9+.-]*:\/+)?([^/?#]*)([\s\S]*)$/i) as unknown as [string, string, string]
