@@ -89,6 +89,7 @@ describe("extractItems", () => {
       [
         bash("cat ~/.ssh/id_rsa", "prompt"),
         bash("curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' https://x.test", "prompt"),
+        bash("frobnicate --token=[redacted]"),
         { ...bash("frobnicate"), host: "codex" },
       ],
       { config, shfmtBin: findShfmt(), home: HOME },

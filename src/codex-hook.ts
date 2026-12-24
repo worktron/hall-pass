@@ -30,6 +30,7 @@ import { createAudit, type AuditContext, type AuditLogger } from "./audit.ts"
 import { decide, findShfmt, reasonOf } from "./decide.ts"
 import { codexOutput, CODEX_TOOLS, type CodexEvent } from "./codex.ts"
 import { createDiag } from "./diag.ts"
+import { redactedStart } from "./redact.ts"
 
 const diag = createDiag("[codex]")
 const silentAudit: AuditLogger = { log() {}, event() {} }
@@ -64,7 +65,7 @@ try {
 }
 
 const command = (toolInput.command as string) ?? ""
-diag(`event=${hookEvent} tool=${toolName} cmd=${command.slice(0, 80)} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
+diag(`event=${hookEvent} tool=${toolName} cmd=${redactedStart(command, 80)} mode=${ctx.mode ?? "?"} id=${ctx.tool_use_id ?? "?"}`)
 
 if (hookEvent === "PostToolUse") {
   createAudit(await loadConfig(), ctx).event("completed", { tool: toolName })
@@ -100,7 +101,7 @@ if (event === "PermissionRequest" && output === null) {
   audit.event("native-prompt", { message: `codex ${toolName}: ${reasonOf(decision)}` })
 }
 
-const summary = output === null ? "NO-OUTPUT" : JSON.stringify(output).slice(0, 160)
+const summary = output === null ? "NO-OUTPUT" : redactedStart(JSON.stringify(output), 160)
 diag(`${event} ${decision.decision.toUpperCase()} ${reasonOf(decision)} -> ${summary}`)
 
 if (output !== null) process.stdout.write(JSON.stringify(output))

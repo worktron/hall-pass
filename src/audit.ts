@@ -9,6 +9,9 @@
  * Decisions and completions share a tool_use_id, so joining them tells you
  * whether a prompted command was approved (ran) or not (see stats.ts).
  *
+ * A key typed into a command is blanked to `[redacted]` before its line is
+ * written (redact.ts).
+ *
  * Writes are synchronous: the hook process calls process.exit() right after
  * emitting its decision, which would kill an in-flight async write.
  *
@@ -20,6 +23,7 @@
 
 import type { HallPassConfig } from "./config.ts"
 import { createDiag, type DiagFn } from "./diag.ts"
+import { redactSecrets } from "./redact.ts"
 import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "fs"
 import { basename, dirname, resolve } from "path"
 
@@ -52,6 +56,9 @@ export interface DecisionEntry {
   reason: string
   layer: string
 }
+
+/** The fields that hold what was typed; ids, names and verdicts are never blanked. */
+const FREE_TEXT = ["input", "reason", "message"] as const
 
 export interface AuditLogger {
   /** Record a PreToolUse decision. Context is stamped automatically. */
@@ -224,6 +231,12 @@ export function createAudit(config: HallPassConfig, ctx: AuditContext = {}, diag
         } catch {}
       }
       const full: AuditEntry = { ts: new Date().toISOString(), ...ctx, ...entry }
+      for (const field of FREE_TEXT) {
+        // A hook's input is whatever the agent sent: Codex can send a command
+        // as a list of words, which is kept as text rather than unblanked.
+        const text: unknown = full[field]
+        if (text !== undefined && text !== null) full[field] = redactSecrets(String(text))
+      }
       appendFileSync(config.audit.path, JSON.stringify(full) + "\n")
     } catch {}
   }

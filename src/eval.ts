@@ -22,13 +22,15 @@
  * and cwd, so project-local .hall-pass files from other repos don't apply;
  * on an unchanged working tree the diff should be ~empty (self-check).
  * Write/Edit prompts caused by secret CONTENT can't replay (content isn't
- * recorded) and are skipped.
+ * recorded) and are skipped, and so is every input the log blanked a key
+ * from (redact.ts): what is left can be judged differently from what ran.
  */
 
 import { loadConfig } from "./config.ts"
 import { decide, findShfmt, reasonOf, DEFER_MODES } from "./decide.ts"
 import { readAuditLog, type AuditEntry } from "./audit.ts"
 import type { DebugFn } from "./debug.ts"
+import { REDACTED } from "./redact.ts"
 
 /** Recorded decision names; replayed "ask" is normalized to "prompt" and "deny" to "block". */
 type DecisionName = "allow" | "prompt" | "feedback" | "pass" | "block"
@@ -116,6 +118,10 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
   const memo = new Map<string, ReplayOutcome | null>()
 
   for (const entry of decisions) {
+    if (entry.input!.includes(REDACTED)) {
+      report.skipped++
+      continue
+    }
     const key = `${entry.mode ?? ""}|${entry.tool} ${entry.input}`
     let replayed = memo.get(key)
     if (replayed === undefined) {

@@ -32,6 +32,7 @@ import type { HallPassConfig } from "./config.ts"
 import { createEvalContext } from "./evaluate.ts"
 import { extractCommandInfos, type CommandInfo } from "./parser.ts"
 import { detectSecret } from "./secrets.ts"
+import { REDACTED } from "./redact.ts"
 
 export const JEV_ENDPOINT = process.env.HALL_PASS_JEV_ENDPOINT ?? "https://api.typesafe.ai/v1/systemone"
 // Pinned: stored confidences are only comparable within one model version.
@@ -165,7 +166,8 @@ export function shfmtParser(shfmtBin: string): ParseFn {
 
 /**
  * Every distinct simple command in the log's Bash decisions, bucketed by
- * how today's rules judge it alone. Lines with a secret are left out whole.
+ * how today's rules judge it alone. Lines with a secret, or with one the
+ * log blanked, are left out whole.
  */
 export async function extractItems(
   entries: AuditEntry[],
@@ -180,7 +182,7 @@ export async function extractItems(
   }
 
   const items = new Map<string, Item>()
-  const todo = [...lines.entries()].filter(([line]) => !detectSecret(line))
+  const todo = [...lines.entries()].filter(([line]) => !detectSecret(line) && !line.includes(REDACTED))
   let cursor = 0
   const worker = async () => {
     while (cursor < todo.length) {

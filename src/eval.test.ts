@@ -64,6 +64,16 @@ describe("runEval", () => {
     expect(report.ok).toBe(true)
   })
 
+  test("a command the log blanked a key from is skipped, not a danger", async () => {
+    const input = "curl -H 'Authorization: Bearer [redacted]' https://x.test"
+    const report = await runEval([decision(input, "prompt", "t1", { reason: "secret: Bearer token" })], tableReplay({ [input]: "allow" }))
+
+    expect(report.skipped).toBe(1)
+    expect(report.replayed).toBe(0)
+    expect(report.dangers.length).toBe(0)
+    expect(report.ok).toBe(true)
+  })
+
   test("declined prompt that now allows is a danger and fails the eval", async () => {
     const entries = [
       decision("rm -rf /opt/data", "prompt", "t1"),
