@@ -790,8 +790,8 @@ const RULES: Rule[] = [
   },
   {
     title: "a variable called ENV is a deployment target unless it holds a file",
-    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls"],
-    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls"],
+    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls", "ENV=x sh -ic ls", "env ENV=x sh -ic ls", "export ENV=x; bash --posix -i -c ls", "bash -c 'ENV=x sh -ic ls'"],
+    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls", "ENV=staging sh -c ls"],
   },
   {
     title: "a public registry is written",
@@ -828,6 +828,8 @@ const RULES: Rule[] = [
     like: "echo x > .env",
     stopped: [
       "cp a ~/.gitconfig -v",
+      "cp a ~/.gitconfig -S .bak",
+      "cp a .git/config --backup --suffix .bak",
       "cp a .git/hooks/pre-commit -v",
       "cp a .git/config",
       "cp a .git/hooks/pre-commit",

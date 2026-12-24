@@ -8,7 +8,7 @@
 
 import type { CommandInfo } from "./parser.ts"
 import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, hidesCommand, readAst } from "./parser.ts"
-import { injectsCode } from "./injection.ts"
+import { feedsInteractiveShell, injectsCode } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
 import { checkGitCommand, gitRuns, ranBeside } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
@@ -97,6 +97,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const { name, value } of assigns) {
     if (injectsCode(name, value)) results.push({ decision: "prompt", reason: `dangerous env: ${name}`, message: `Sets dangerous variable "${name}"`, hard: true })
   }
+  if (feedsInteractiveShell(commands, assigns)) results.push({ decision: "prompt", reason: "dangerous env: ENV", message: `Sets "ENV", a file an interactive shell runs first`, hard: true })
   for (const command of commands) {
     const before = ctx.ranInside.length
     results.push(inner.evaluate(command))

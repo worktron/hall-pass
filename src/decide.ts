@@ -12,7 +12,7 @@
 import { resolve } from "path"
 import { existsSync } from "fs"
 import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, hidesCommand, readAst } from "./parser.ts"
-import { injectsCode } from "./injection.ts"
+import { feedsInteractiveShell, injectsCode } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
@@ -339,6 +339,11 @@ export async function decide(
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `dangerous env: ${name}`, layer: "evaluate" })
       return hardStop(`dangerous env: ${name}`, `Sets dangerous variable "${name}"`)
     }
+  }
+
+  if (feedsInteractiveShell(commandInfos, assigns)) {
+    audit.log({ tool: "Bash", input: command, decision: "prompt", reason: "dangerous env: ENV", layer: "evaluate" })
+    return hardStop("dangerous env: ENV", `Sets "ENV", a file an interactive shell runs first`)
   }
 
   // Redirects against protected paths, as written and with each value
