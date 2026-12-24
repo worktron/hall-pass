@@ -11,8 +11,8 @@
 
 import { resolve } from "path"
 import { existsSync } from "fs"
-import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, globRunsCode, readAst } from "./parser.ts"
-import { injectsCode } from "./injection.ts"
+import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, hidesCommand, readAst } from "./parser.ts"
+import { assignmentInjects } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
@@ -23,7 +23,7 @@ import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResu
 import { PIPE_SHELLS } from "./safelist.ts"
 import { ignoresPipedInput } from "./inspectors.ts"
 import { literalVariables } from "./vars.ts"
-import { metamaxHomeOf, rootScope, scopeOf, type Scope } from "./places.ts"
+import { metamaxHomeOf, rootScope, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
@@ -149,9 +149,6 @@ export function failed(error: unknown): HookDecision {
   const fix = existsSync(findShfmt()) ? "" : ` Its shfmt is missing: run "bun src/shfmt-install.ts" in ${resolve(import.meta.dir, "..")}.`
   return hardStop("hall-pass failed", `hall-pass could not check this (${what.slice(0, 200)}).${fix}`)
 }
-
-/** A command substitution kept as text inside an index. One the shell runs at once reads as `$(...)`, and is judged by itself. */
-const HIDDEN_COMMAND = /\[[^\]]*(?:\$\((?!\.\.\.\)|\()|`)/
 
 /**
  * Decide what to do with a tool invocation. Pure of process side effects
@@ -333,12 +330,11 @@ export async function decide(
 
   // Variables that load code, however the line sets them: export, declare, a plain assignment.
   const assigns = extractAllAssigns(ast, known)
-  // A command the walk over the line may not see: in what only zsh reads, in a
-  // file pattern, or in an index arithmetic reads (`x='a[$(cmd)]'; ((x))`).
-  const runsUnseen = inBash === null || globRunsCode(ast) || /\(\(|\blet\b|\[\[/.test(command) && assigns.some(({ value }) => HIDDEN_COMMAND.test(value))
+  // The walk over the line may miss a command in what only zsh reads.
+  const runsUnseen = inBash === null || hidesCommand(ast, command, assigns)
   const gitMoved = assigns.some(({ name }) => name === "GIT_DIR" || name === "GIT_WORK_TREE")
   for (const { name, value } of assigns) {
-    if (injectsCode(name, value)) {
+    if (assignmentInjects(name, value)) {
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `dangerous env: ${name}`, layer: "evaluate" })
       return hardStop(`dangerous env: ${name}`, `Sets dangerous variable "${name}"`)
     }
@@ -400,14 +396,16 @@ export async function decide(
   // -- Per-command evaluation --
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
   ctx.gitMoved = gitMoved
+  ctx.allWorked = stopsAtFailure(ast)
   const strictCtx: EvalContext = { ...ctx, strictPlaceholders: true, evaluate: (cmd) => evaluateBashCommand(cmd, strictCtx) }
 
   let hasPass = runsUnseen
   let handedOver: { reason: string; message: string } | null = null   // first judgment-call prompt deferred to the classifier
   let granted: string | null = null      // first allow a config setting gave (EvalResult.grant)
   for (const cmdInfo of commandInfos) {
+    ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
-    ctx.earlier = strictCtx.earlier = [...ctx.earlier, waysToRead(cmdInfo, values, scope)]
+    ctx.earlier = strictCtx.earlier = [...ctx.earlier, waysToRead(cmdInfo, values, scope), ...ctx.ranInside]
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })
 

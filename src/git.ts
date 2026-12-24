@@ -16,7 +16,7 @@
  */
 
 import { resolve, isAbsolute, posix } from "path"
-import { statSync } from "fs"
+import { existsSync, statSync } from "fs"
 import { isHarmlessProgram } from "./injection.ts"
 import { braces } from "./paths.ts"
 import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, readWorktreeSetup } from "./repo.ts"
@@ -31,6 +31,8 @@ export interface GitRepo {
   cwd?: string
   /** The commands the line runs before this one, each as the words it could have (branchesStoodOn). */
   earlier?: string[][][]
+  /** Each of those has worked by the time this one runs (stopsAtFailure); otherwise a switch may have failed. */
+  allWorked?: boolean
 }
 
 /**
@@ -446,8 +448,8 @@ export function checkGitCommand(
     let nowhere = false   // the branch it stands on cannot be read
     if (isPush && repo && namesNone && !flags.includes("--tags")) {
       if (refspecs.length === 0) refspecs.push("origin")
-      for (const branch of branchesStoodOn(repo.earlier ?? [], args, location.dir)) {
-        if (branch === null) nowhere = true
+      for (const { branch, unsure } of branchesStoodOn(repo, args, location.dir)) {
+        if (branch === null || (unsure && branches.has(branch))) nowhere = true
         else refspecs.push(branch)
       }
     }
@@ -490,8 +492,8 @@ function programOption(subcommand: string, flags: string[], rest: string[]): str
   return flags.find((f, i) => /^(?:-c|--config)$/.test(flags[i - 1] ?? "") && setsProgram(f.split("=")[0]!.toLowerCase(), f.slice(f.indexOf("=") + 1)))
 }
 
-/** Where a line may stand: the branch now, and the one `git switch -` goes back to. */
-interface Stand { now: string; before: string }
+/** Where a line may stand: the branch now, the one `git switch -` goes back to, and whether it stands there only if a switch failed. */
+interface Stand { now: string; before: string; unsure?: boolean }
 /** The branch checked out when the line starts, the one before it, and none (a detached HEAD). */
 const AT_START = "HEAD", BEFORE_START = "@{-1}", NONE = ""
 
@@ -499,7 +501,7 @@ const AT_START = "HEAD", BEFORE_START = "@{-1}", NONE = ""
  * The branches a push that names none could be standing on, after the
  * commands before it on the line; null among them for one nobody can read.
  */
-function branchesStoodOn(earlier: string[][][], push: string[], dir: string | undefined): Array<string | null> {
+function branchesStoodOn({ earlier = [], allWorked }: GitRepo, push: string[], dir: string | undefined): Array<{ branch: string | null; unsure?: boolean }> {
   const folder = (args: string[]) => parseGitCommand(args, { cwd: "/" }).location.dir
   const here = folder(push)
   let stands: Stand[] = [{ now: AT_START, before: BEFORE_START }]
@@ -509,16 +511,17 @@ function branchesStoodOn(earlier: string[][][], push: string[], dir: string | un
       if (/^(?:cd|pushd|popd)$/.test(words[0]!)) return [stand, { now: AT_START, before: BEFORE_START }]
       if (words[0] !== "git") return [stand]
       const after = standsAfter(words.slice(1), stand, dir)
-      return folder(words.slice(1)) === here ? after : [stand, ...after]
+      if (folder(words.slice(1)) !== here) return [stand, ...after]
+      return allWorked || after.includes(stand) ? after : [...after, { ...stand, unsure: true }]
     }))
-    stands = [...new Map(next.map((s) => [`${s.now}\n${s.before}`, s])).values()].slice(0, 64)
+    stands = [...new Map(next.map((s) => [`${s.now}\n${s.before}\n${s.unsure ?? false}`, s])).values()].slice(0, 64)
   }
   const read = (name: string): string | null => {
     if (name === AT_START) return dir ? gitQuery(dir, ["symbolic-ref", "--short", "HEAD"]) : null
     if (name === BEFORE_START) return dir ? gitQuery(dir, ["rev-parse", "--abbrev-ref", BEFORE_START]) : null
     return name.includes("$") ? null : name
   }
-  return [...new Set(stands.map((s) => s.now).filter((name) => name !== NONE).map(read))]
+  return stands.filter((s) => s.now !== NONE).map((s) => ({ branch: read(s.now), unsure: s.unsure }))
 }
 
 /** Where one git command leaves the line; more than one place when hall-pass cannot say which. */
@@ -541,9 +544,10 @@ function standsAfter(args: string[], stand: Stand, dir: string | undefined): Sta
   if (rest.length !== 1 || args.includes("--") || flags.includes("-p") || flags.includes("--patch")) return [stand]
   const name = rest[0]!
   if (flags.some((f) => /^(?:-t|--track)/.test(f))) return [to(name.replace(/^[^/]*\//, ""))]
-  const mayBeFile = subcommand === "checkout" && /[./]/.test(name) &&
-    !(dir && ["heads", "remotes/origin"].some((kind) => gitQuery(dir, ["rev-parse", "--verify", "-q", `refs/${kind}/${name}`])))
-  return mayBeFile ? [stand, to(name)] : [to(name)]
+  if (subcommand === "switch" || name.includes("$") || !dir) return subcommand === "checkout" && /[./]/.test(name) ? [stand, to(name)] : [to(name)]
+  if (["heads", "remotes/origin"].some((kind) => gitQuery(dir, ["rev-parse", "--verify", "-q", `refs/${kind}/${name}`]))) return [to(name)]
+  // Not a branch yet: a file, or a branch an earlier command makes or fetches.
+  return [/[./]/.test(name) || existsSync(resolve(dir, name)) ? stand : { ...stand, unsure: true }, to(name)]
 }
 
 /** The commands a git line runs by itself: `rebase --exec` as a script, `bisect run` as words. */

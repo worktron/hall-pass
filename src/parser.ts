@@ -491,9 +491,20 @@ function partText(part: Record<string, unknown>, vars?: LiteralVars): string {
  * a pattern as conditions on each file, and `e` and `+` among them are code
  * (`*(e:'…':)`, `*(+name)`). Letters before one are other conditions.
  */
-export function globRunsCode(ast: unknown): boolean {
+function globRunsCode(ast: unknown): boolean {
   if (!ast || typeof ast !== "object") return false
   const node = ast as { Type?: string; Pattern?: { Value?: string } }
   if (node.Type === "ExtGlob" && /^(?:#q)?[-^NDGnMT/F.@=p%*rwxAIERWXsStUuGgOoamcLldfkhHY,:\d[\]'"]*?(?:e|\+)/.test(node.Pattern?.Value ?? "")) return true
   return Object.values(ast).some(globRunsCode)
+}
+
+/** A command substitution kept as text inside an index. One the shell runs at once reads as `$(...)`, and is judged by itself. */
+const HIDDEN_COMMAND = /\[[^\]]*(?:\$\((?!\.\.\.\)|\()|`)/
+
+/**
+ * Whether a script runs a command the walk over it may not see: in a file
+ * pattern, or in an index arithmetic reads (`x='a[$(cmd)]'; ((x))`).
+ */
+export function hidesCommand(ast: unknown, script: string, assigns: Array<{ value: string }>): boolean {
+  return globRunsCode(ast) || (/\(\(|\blet\b|\[\[/.test(script) && assigns.some(({ value }) => HIDDEN_COMMAND.test(value)))
 }

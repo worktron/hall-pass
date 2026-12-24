@@ -157,11 +157,21 @@ function scriptWord(name: string, args: string[]): number {
   return args.findIndex((a, i) => i > 0 && !a.startsWith("-") && !(/^\d+$/.test(a) && args[i - 1]!.startsWith("-") && i < args.length - 1))
 }
 
+/**
+ * Where the last operand sits, never the first one. A word after an option may
+ * be that option's value (`a b --exclude x`), so the one before it counts too.
+ */
+function lastOperands(args: string[]): number[] {
+  const words = args.flatMap((a, i) => (i > 0 && !a.startsWith("-") ? [i] : [])).slice(1)
+  const from = words.findLastIndex((i) => !args[i - 1]!.startsWith("-"))
+  return words.slice(Math.max(from, 0))
+}
+
 /** Whether the word at `i` is a file the command writes. */
 function isWritten(name: string, args: string[], i: number): boolean {
   if (OUTPUT_OPTION.test(args[i - 1] ?? "") || OUTPUT_WORD.test(args[i]!)) return true
   if (name === "psql" && (args[i - 1] === "-L" || /^-L./.test(args[i]!))) return true
-  if (name === "rsync" || name === "uniq") return i > 1 && i === args.length - 1
+  if (name === "rsync" || name === "uniq") return args.includes("--remove-source-files") || lastOperands(args).includes(i)
   return name === "aws"
 }
 

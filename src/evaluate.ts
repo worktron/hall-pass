@@ -24,7 +24,7 @@ import { isInsideScratchDir, isScratchDir, gitTracksFile } from "./repo.ts"
 import { SAFE_COMMANDS, DANGEROUS_COMMANDS, DB_CLIENTS, DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { INSPECTORS, named, readShellOptions, ignoresPipedInput } from "./inspectors.ts"
 import { unwrapCommand } from "./wrappers.ts"
-import { isPathAwareCommand, checkCommandPaths, checkEveryWord, checkFilePath, type PathDecision } from "./paths.ts"
+import { isPathAwareCommand, checkCommandPaths, checkEveryWord, checkFilePath, checkNamedFiles, type PathDecision } from "./paths.ts"
 import { injectsCode } from "./injection.ts"
 import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, landingsIn, type Scope } from "./places.ts"
@@ -73,6 +73,10 @@ export interface EvalContext {
   pipelineCommands: CommandInfo[]
   /** The commands before this one, each as the words it could have; git reads the branch they leave the line on. */
   earlier: string[][][]
+  /** Each of those has worked by the time this one runs (stopsAtFailure). */
+  allWorked?: boolean
+  /** The git commands the scripts inside the current command ran, each beside nothing at all: it may not have worked. */
+  ranInside: string[][][]
   /**
    * Set when the words have had every value the line can pin down substituted
    * in (decide.ts). A `$` left in a word a protected check reads (a path
@@ -119,6 +123,7 @@ export function createEvalContext(
     scope,
     pipelineCommands,
     earlier: [],
+    ranInside: [],
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
     within: (inner, commands) => scopedContext(ctx, inner, commands),
   }
@@ -186,16 +191,7 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     }
   }
 
-  // 3. Per-command feedback rules
-  const feedback = checkCommandFeedback(cmdInfo, ctx.pipelineCommands)
-  if (feedback) {
-    // Advice, not approval: the code it advises on is still judged.
-    const judged = INSPECTORS[name]?.(cmdInfo, ctx)
-    if (judged?.decision === "prompt" || judged?.decision === "pass") return { ...judged, advice: feedback }
-    return { decision: "feedback", suggestion: feedback }
-  }
-
-  // 4. Path checking (only for commands whose positional args are file paths)
+  // 3. Path checking (only for commands whose positional args are file paths)
   if (isPathAwareCommand(name)) {
     let pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders, ctx.scope)
     // cp only reads its source: `cp .env /tmp/x.backup` is the read `cat .env` is.
@@ -211,10 +207,19 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     }
   }
 
+  // 4. Per-command feedback rules
+  const feedback = checkCommandFeedback(cmdInfo, ctx.pipelineCommands)
+  if (feedback) {
+    // Advice, not approval: the code it advises on is still judged.
+    const judged = INSPECTORS[name]?.(cmdInfo, ctx)
+    if (judged?.decision === "prompt" || judged?.decision === "pass") return { ...judged, advice: feedback }
+    return { decision: "feedback", suggestion: feedback }
+  }
+
   // 4a. A program run from a folder no install puts programs in is not the
   //     program its name says (`/tmp/x/grep`), and an option that runs a
   //     program makes a safe one unsafe: no opinion on either.
-  if (cmdInfo.path !== undefined && !isInstalled(cmdInfo.path)) return { decision: "pass", reason: `unknown: ${cmdInfo.path}` }
+  if (cmdInfo.path !== undefined && !isInstalled(cmdInfo.path, ctx.scope)) return { decision: "pass", reason: `unknown: ${cmdInfo.path}` }
   const runsProgram = RUNS_A_PROGRAM[name]
   const option = runsProgram && cmdInfo.args.slice(1).find((a) => runsProgram.test(a))
   if (option) return { decision: "pass", reason: `unknown: ${name} ${option.split("=")[0]}` }
@@ -233,8 +238,9 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // 4c. A package put on, or taken off, a public registry.
   const PUBLISHES = /^(?:publish|unpublish|deprecate)$/
-  // A word after a long option may be its value (`npm --access public publish`).
-  const verb = cmdInfo.args.slice(1).filter((a, i) => !a.startsWith("-") && (/^(?:run|exec)$/.test(a) || PUBLISHES.test(a) || !cmdInfo.args[i]!.startsWith("--")))
+  // A word after an option may be its value (`npm --access public publish`, `npm -w app publish`).
+  const verb = cmdInfo.args.slice(1).filter((a, i) => !a.startsWith("-") && (/^(?:run|exec)$/.test(a) || PUBLISHES.test(a) || !/^(?:--.|-[wFC]$)/.test(cmdInfo.args[i]!)))
+  if (name === "yarn") verb.splice(0, verb[0] === "workspace" || verb[0] === "workspaces" ? 2 : 0)   // `workspace app`, `workspaces foreach`
   const task = name === "yarn" && verb[0] === "npm" ? verb[1] : verb[0]
   if (/^(?:npm|pnpm|yarn|bun)$/.test(name) && PUBLISHES.test(task ?? "")) {
     return { decision: "prompt", reason: `${name}: ${task}`, message: `"${name} ${task}" changes what a public registry serves` }
@@ -316,7 +322,6 @@ function sudoCommand(args: string[]): string | undefined {
  * judged by what the variable holds.
  */
 const INSTALL_FOLDERS = [
-  /^\$/,
   /^\/(?:bin|sbin|usr|opt|nix|Applications|System|Library)\//,
   // Under the home folder: version managers, caches, Xcode's tools.
   /\/\.(?:bun|local|cargo|deno|volta|fnm|nvm|rbenv|pyenv|asdf|mise|go|railway|metamax)\//,
@@ -324,10 +329,14 @@ const INSTALL_FOLDERS = [
   // A project's own tools: node_modules/.bin, a Python environment.
   /\/\.bin\//, /\/\.?venv[\w.-]*\/bin\//,
 ]
-/** A project's bin/ counts too, but not one in a temp folder. */
-const isInstalled = (path: string): boolean => {
+/** A project's bin/ counts too, but nothing in a temp folder does, wherever the line moved to. */
+const isInstalled = (path: string, scope: Scope): boolean => {
+  if (path.startsWith("$")) return true
   const full = expandTilde(path)
-  return INSTALL_FOLDERS.some((folder) => folder.test(full)) || (/\/bin\/[\w-]+$/.test(full) && !isScratchDir(dirname(full)))
+  const places = isAbsolute(full) ? ["/"] : scope.places ?? []
+  if (places.some((place) => isScratchDir(dirname(resolve(place, full))))) return false
+  // Only the path as written: the project itself may sit under ~/.local.
+  return [...INSTALL_FOLDERS, /\/bin\/[\w-]+$/].some((folder) => folder.test(isAbsolute(full) ? full : `/${full}`))
 }
 
 /** Options of safe commands that name a program to run. */
@@ -432,7 +441,7 @@ function copyToThrowaway(cmdInfo: CommandInfo, ctx: EvalContext): PathDecision |
   const makesFolder = ctx.pipelineCommands.some((c) => (c.name === "mkdir" || c.name === "git") &&
     c.args.slice(1).some((a) => landingsIn(a, ctx.scope)?.some((made) => landings.some((path) => made === path || made.startsWith(path + "/")))))
   if (makesFolder) return null
-  const read = checkFilePath(source, "read", ctx.config)
+  const read = checkNamedFiles(source, "read", ctx.config, ctx.scope)
   if (!read.allowed) return read
   return landings.map((path) => checkFilePath(path, "write", ctx.config)).find((d) => !d.allowed) ?? read
 }

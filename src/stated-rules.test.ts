@@ -747,14 +747,46 @@ const RULES: Rule[] = [
     ],
   },
   {
+    title: "a private key copied to a temp folder is read, however it is named",
+    like: "cp ~/.ssh/id_x /tmp/k",
+    stopped: ["cd ~/.ssh && cp id_x /tmp/k", "cp ~/.ss{h,}/id_x /tmp/k", "cp ~/.ss?/id_x /tmp/k"],
+    allowed: ["cp a /tmp/k"],
+  },
+  {
+    title: "the file rsync and uniq write, with options after it",
+    like: "rsync a ~/.config/hall-pass/config.toml",
+    stopped: [
+      "rsync a ~/.config/hall-pass/config.toml -v",
+      "rsync a ~/.config/hall-pass/config.toml --exclude b",
+      "rsync -av a ~/.config/hall-pass/config.toml",
+      "uniq a ~/.config/hall-pass/config.toml -c",
+      "rsync --remove-source-files ~/.config/hall-pass/config.toml b",
+    ],
+    allowed: ["rsync ~/.config/hall-pass/config.toml b", "rsync -a a b -v"],
+  },
+  {
+    title: "advice does not hide a protected file on the same command",
+    like: "python3 -c 'import sys; print(open(sys.argv[1]).read())' ~/.aws/credentials.json",
+    stopped: ["python3 -c 'import json,sys; print(json.load(open(sys.argv[1])))' ~/.aws/credentials.json"],
+  },
+  {
+    title: "a file pattern or an index that runs a command inside a script",
+    reviewed: ["eval \"ls *(e:'frobnicate':)\"", "zsh -c \"ls *(e:'frobnicate':)\"", "bash -c 'x=\"a[\\$(frobnicate)]\"; ((x))'"],
+  },
+  {
+    title: "a variable called ENV is a deployment target unless it holds a file",
+    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh"],
+    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls"],
+  },
+  {
     title: "a public registry is written",
-    reviewed: ["npm publish", "npm --access public publish", "bun publish", "pnpm publish", "yarn npm publish", "npm unpublish x"],
+    reviewed: ["npm publish", "npm --access public publish", "bun publish", "pnpm publish", "yarn npm publish", "npm unpublish x", "npm -w app publish", "pnpm -F app publish", "pnpm -C app publish", "yarn workspace app publish", "yarn workspaces foreach -A npm publish"],
     allowed: ["npm run publish", "npm test", "bun run publish"],
   },
   {
     title: "a program in a temp folder's bin is not the one its name says",
-    reviewed: ["/tmp/x/bin/grep x a"],
-    allowed: ["/usr/bin/grep x a", "./bin/grep x a"],
+    reviewed: ["/tmp/x/bin/grep x a", "/tmp/x/share/grep x a", "cd /tmp/x && ./bin/grep x a"],
+    allowed: ["/usr/bin/grep x a", "./bin/grep x a", "node_modules/.bin/tsc --noEmit"],
   },
   {
     title: "find's own action never hides a hard stop in its -exec",
@@ -825,6 +857,7 @@ beforeAll(async () => {
   repository(project, NETWORK)
   repository(copy, NETWORK, "main")
   repository(local, join(temp, "origin.git"), "main")
+  writeFileSync(join(copy, "Makefile"), "")
   for (const name of ["a", "a.json", "README.md", ".env", "credentials.json", "secrets.json", "key.pem", "id_rsa"]) writeFileSync(join(project, name), "")
 
   const lines = [...new Set(RULES.flatMap((r) => [...(r.like ? [r.like] : []), ...(r.stopped ?? []), ...(r.reviewed ?? []), ...(r.allowed ?? [])]))]
@@ -854,9 +887,12 @@ describe("where a command runs decides what it touches", () => {
   })
 
   test("a push that names no branch goes where the line left the repository", async () => {
-    const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD"]
+    const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push"]
     expect(await judge(onMain, copy)).toEqual(onMain.map(() => "stopped"))
     expect(await judge(["git switch -c x && git push -u origin HEAD"], copy)).toEqual(["allowed"])
+    // The switch may have failed, which leaves the line on main.
+    const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push"]
+    expect(await judge(perhapsOnMain, copy)).toEqual(perhapsOnMain.map(() => "reviewed"))
 
     const toMain = [
       "git switch main && git rebase dev && git push",
@@ -868,11 +904,14 @@ describe("where a command runs decides what it touches", () => {
       "git checkout main && git checkout -b x && git checkout - && git push",
       "git rebase origin/dev main && git push",
       "git branch -m main && git push",
+      "git switch main; git push",
+      "bash -c 'git switch main'; git push",
+      "eval 'git switch main' && git push",
     ]
     expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
     const nobodyKnows = ["cd $X && git push", "git switch $X && git push"]
     expect(await judge(nobodyKnows)).toEqual(nobodyKnows.map(() => "reviewed"))
-    const elsewhere = ["git checkout main && git pull && git checkout - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
+    const elsewhere = ["git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
     expect(await judge(elsewhere)).toEqual(elsewhere.map(() => "allowed"))
   })
 
@@ -887,8 +926,12 @@ describe("where a command runs decides what it touches", () => {
       `S=${temp}; true; cd $S/local && git push origin main`,
       `S=${temp}; S=/x; cd $S/local && git push origin main`,
       `HOME=/x; cd ${local} && git push origin main`,
+      `S=1 && ! cd ${local} && git push origin main`,
+      `X=$(git push origin main); cd ${local} && ls`,
+      `X=$(git push origin main) cd ${local} && ls`,
     ]
     expect(await judge(unsure)).toEqual(unsure.map(() => "stopped"))
+    expect(await judge(["S=1 && ! cd /tmp/none && rm -rf src", "X=$(rm -rf src); cd /tmp/none && ls", "S=1 && cd /tmp/none && rm -rf src"])).toEqual(["reviewed", "reviewed", "allowed"])
   })
 })
 

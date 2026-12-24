@@ -13,6 +13,14 @@ const HARMLESS = /^(?:|(?:\/usr)?(?:\/bin\/)?(?:true|false|cat|less|more)(?: -[A
 
 export const isHarmlessProgram = (value: string): boolean => HARMLESS.test(value)
 
+/**
+ * The same for an assignment that stands by itself or is exported. ENV is also
+ * what people call a deployment target, so `ENV=staging` counts only when its
+ * value looks like the start-up file a shell would read.
+ */
+export const assignmentInjects = (name: string, value: string): boolean =>
+  injectsCode(name, value) && (name !== "ENV" || /[/~.$`]/.test(value))
+
 export function injectsCode(name: string, value: string): boolean {
   if (LOADERS.test(name)) return true
   if (name === "PS4") return /\$\(|`/.test(value)

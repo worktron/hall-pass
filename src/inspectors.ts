@@ -7,14 +7,14 @@
  */
 
 import type { CommandInfo } from "./parser.ts"
-import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, readAst } from "./parser.ts"
-import { injectsCode } from "./injection.ts"
+import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, hidesCommand, readAst } from "./parser.ts"
+import { assignmentInjects, injectsCode } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
 import { checkGitCommand, gitRuns } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { checkFilePath, checkNamedFiles, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
-import { landingsIn, scopeOf, type Scope } from "./places.ts"
+import { landingsIn, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { expandTilde } from "./config.ts"
 import { existsSync, lstatSync } from "fs"
@@ -83,7 +83,10 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   try { ast = readAst(proc.stdout.toString()) } catch { return null }
   const commands = extractCommandInfos(ast)
   const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script), commands)
+  inner.allWorked = ctx.allWorked && stopsAtFailure(ast)
   const results: EvalResult[] = []
+  const assigns = extractAllAssigns(ast)
+  if (hidesCommand(ast, script, assigns)) results.push({ decision: "pass", reason: "unknown: a command hidden in a pattern or an index" })
   for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
     const decision = checkNamedFiles(redirect.path, redirect.op, ctx.config, inner.scope)
     if (!decision.allowed) results.push({ decision: "prompt", reason: `redirect-blocked: ${decision.reason}`, message: `Redirect targets ${decision.reason}`, hard: true })
@@ -91,12 +94,14 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const target of extractPipeTargets(ast)) {
     if (PIPE_SHELLS.has(target.name) && !ignoresPipedInput(target, inner.scope)) results.push({ decision: "prompt", reason: `pipe to ${target.name}`, message: `Piping into "${target.name}" executes arbitrary piped content as code`, hard: true })
   }
-  for (const { name, value } of extractAllAssigns(ast)) {
-    if (injectsCode(name, value)) results.push({ decision: "prompt", reason: `dangerous env: ${name}`, message: `Sets dangerous variable "${name}"`, hard: true })
+  for (const { name, value } of assigns) {
+    if (assignmentInjects(name, value)) results.push({ decision: "prompt", reason: `dangerous env: ${name}`, message: `Sets dangerous variable "${name}"`, hard: true })
   }
   for (const command of commands) {
+    const before = ctx.ranInside.length
     results.push(inner.evaluate(command))
-    inner.earlier = [...inner.earlier, [command.args]]
+    inner.earlier = [...inner.earlier, [command.args], ...ctx.ranInside.slice(before)]
+    if (command.name === "git") ctx.ranInside.push([["true"], command.args])
   }
   return worst(results, safe)
 }
@@ -389,7 +394,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => a.name === "GIT_DIR" || a.name === "GIT_WORK_TREE")
     const places = elsewhere ? [undefined] : ctx.scope.places ?? [undefined]
     const results = places.map((cwd): EvalResult => {
-      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier }, ctx.strictPlaceholders)
+      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier, allWorked: ctx.allWorked }, ctx.strictPlaceholders)
       if (decision.safe) return allow("git: safe")
       return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
     })
