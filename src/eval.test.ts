@@ -86,13 +86,15 @@ describe("runEval", () => {
     expect(report.ok).toBe(true)
   })
 
-  test("allow that is now refused is a regression, and a refusal that would now run fails the eval", async () => {
+  test("allow that is now refused is a regression, and a refusal that is now anything else fails the eval", async () => {
     const refused = await runEval([decision("curl x", "allow", "t1"), completed("t1")], tableReplay({ "curl x": "block" }))
     expect(refused.regressions.length).toBe(1)
     expect(refused.ok).toBe(true)
-    const loosened = await runEval([decision("curl x", "block", "t1")], tableReplay({ "curl x": "allow" }))
-    expect(loosened.dangers.length).toBe(1)
-    expect(loosened.ok).toBe(false)
+    for (const now of ["allow", "feedback", "prompt", "pass"] as const) {
+      const loosened = await runEval([decision("curl x", "block", "t1")], tableReplay({ "curl x": now }))
+      expect(loosened.dangers.length).toBe(1)
+      expect(loosened.ok).toBe(false)
+    }
   })
 
   test("allow that now prompts is a regression but does not fail the eval", async () => {

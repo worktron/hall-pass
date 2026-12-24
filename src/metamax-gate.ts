@@ -163,7 +163,10 @@ function variants(command: CommandInfo, values: PossibleValues, lists: Map<strin
   const options = written.map((word) => fill(word, values, lists).flatMap((words) => {
     // $C and $OPTS unquoted are as many words as their value has.
     const split = splits && words.length === 1 && words[0] !== word && /\s/.test(words[0]!)
-    return split ? [words, words[0]!.trim().split(/\s+/)] : [words]
+    if (split) return [words, words[0]!.trim().split(/\s+/)]
+    // {-XPUT,address} is as many words as it has choices.
+    const choices = words.length === 1 && words[0]!.startsWith("{") ? braces(words[0]!) : []
+    return choices.some((c) => c.startsWith("-") || isFetcher(commandName(c))) ? [words, choices] : [words]
   }))
   const all = combine(options)
   if (options.reduce((ways, o) => ways * o.length, 1) >= MAX_VARIANTS) all.push([...written])
@@ -185,7 +188,7 @@ function fill(word: string, values: PossibleValues, lists: Map<string, string[][
 }
 
 /** A command's name as the disk finds it: /usr/bin/CURL is curl on a Mac. */
-const commandName = (word: string): string => word.split("/").pop()!.toLowerCase()
+const commandName = (word: string): string => (/^\w+=/.test(word) ? "" : word.split("/").pop()!.toLowerCase())
 const isFetcher = (name: string): boolean => name === "curl" || name === "wget"
 
 function judge(words: string[], command: CommandInfo, values: PossibleValues, line: Line, depth: number): GateVerdict {
@@ -193,11 +196,12 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
   if (names.length === 0 || PRINTERS.has(names[0]!)) return null
   const verdicts: GateVerdict[] = []
 
-  const at = names.findIndex(isFetcher)
-  if (at >= 0) {
+  // Every word that names one, since a wrapper's own option can hold the first.
+  names.forEach((name, at) => {
     // xargs adds words from its input, which nobody can read here.
-    verdicts.push(judgeFetch(names[at]!, words.slice(at + 1), names.slice(0, at).includes("xargs"), line))
-  } else if (unreadable(words[0]!)) {
+    if (isFetcher(name)) verdicts.push(judgeFetch(name, words.slice(at + 1), names.slice(0, at).includes("xargs"), line))
+  })
+  if (verdicts.length === 0 && unreadable(words[0]!)) {
     // "$(which curl)" -X PUT …: judged as either.
     verdicts.push(judgeFetch("curl", words.slice(1), false, line), judgeFetch("wget", words.slice(1), false, line))
   }
@@ -247,7 +251,7 @@ function judgeFetch(name: string, args: string[], more: boolean, line: Line): Ga
     const places = request.urls.map((url) => addressOf(url, request, line))
     if (places.includes("gate")) return sure ? "write" : "unclear"
     if (places.includes("maybe") && sure) return "unclear"
-    return line.mentions && (loose || places.some((p) => p !== "no")) ? "unclear" : null
+    return line.mentions && (loose || places.length === 0 || places.some((p) => p !== "no")) ? "unclear" : null
   }))
 }
 
@@ -272,8 +276,7 @@ const CURL_VALUE_OPTIONS = ("request data json form upload-file url config reque
   "service-name socks4 socks4a socks5 socks5-gssapi-service socks5-hostname speed-limit speed-time stderr telnet-option " +
   "tftp-blksize time-cond tls-max tls13-ciphers tlsauthtype tlspassword tlsuser trace trace-ascii trace-config unix-socket " +
   "url-query user user-agent variable vlan-priority write-out").split(" ")
-/** The long flags without a value that are read, and those another option's name starts with: an exact name is never a longer one cut short. */
-const CURL_FLAGS = ["get", "head", "next", "parallel", "crlf", "netrc", "ftp-ssl-ccc", "socks5-gssapi"]
+const CURL_FLAGS = ["get", "head", "next"]
 
 /** wget's one-letter options that take a value. */
 const WGET_VALUE_LETTERS = "OoaeiBtTwQPUlARDIX"
@@ -282,11 +285,11 @@ const WGET_VALUE_OPTIONS = ("method post-data post-file execute input-file body-
   "load-cookies save-cookies").split(" ")
 
 /** Both tools take a long option cut short (--req). curl wants a value as the next word; =value is read as well. */
-function longOption(arg: string, known: string[]): { name: string; value?: string } {
+function longOption(arg: string, known: string[]): { name: string; value?: string; exact: boolean } {
   const equals = arg.indexOf("=")
   const written = arg.slice(2, equals < 0 ? undefined : equals).replace(/^expand-/, "")
   const name = known.includes(written) ? written : (written.length > 1 && known.find((k) => k.startsWith(written))) || written
-  return { name, ...(equals >= 0 && { value: arg.slice(equals + 1) }) }
+  return { name, exact: name === written, ...(equals >= 0 && { value: arg.slice(equals + 1) }) }
 }
 
 /** Walks a command's arguments the way getopt does, telling each option with its value, each flag and each address. */
@@ -294,9 +297,14 @@ function readOptions(args: string[], letters: string, valued: string[], flags: s
   for (let i = 1; i <= args.length; i++) {
     const arg = args[i - 1]!
     if (arg.startsWith("--") && arg.length > 2) {
-      const { name, value } = longOption(arg, [...valued, ...flags])
-      if (valued.includes(name)) on.option(name, value ?? args[i++] ?? "")
-      else on.flag(name)
+      const { name, value, exact } = longOption(arg, [...valued, ...flags])
+      if (!valued.includes(name)) { on.flag(name); continue }
+      if (exact || value !== undefined) { on.option(name, value ?? args[i++] ?? ""); continue }
+      // --req is --request cut short, but --parallel is a flag of its own, not
+      // --parallel-max: the next word is read as a value and as itself.
+      if (args[i]?.startsWith("-")) continue
+      on.address(args[i] ?? "")
+      on.option(name, args[i++] ?? "")
     } else if (/^-[^-]/.test(arg)) {
       for (let c = 1; c < arg.length; c++) {
         if (!letters.includes(arg[c]!)) { on.flag(arg[c]!); continue }

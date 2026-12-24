@@ -12,7 +12,8 @@
  * Buckets that matter:
  *   wins        recorded prompt the user APPROVED that would now auto-allow
  *   DANGERS     recorded prompt that did NOT run (declined or interrupted)
- *               that would now auto-allow — fails the eval (exit 1)
+ *               that would now auto-allow, or a refusal that is now anything
+ *               else — fails the eval (exit 1)
  *   regressions recorded allow that would now prompt or be refused (new friction)
  *
  * Caveats: "not run" conflates declined with interrupted with still-pending
@@ -144,8 +145,9 @@ export async function runEval(entries: AuditEntry[], replay: ReplayFn): Promise<
     }
 
     const loosened =
-      (recorded === "prompt" || recorded === "feedback" || recorded === "block") &&
-      (replayed.decision === "allow" || replayed.decision === "feedback")
+      ((recorded === "prompt" || recorded === "feedback") &&
+        (replayed.decision === "allow" || replayed.decision === "feedback")) ||
+      recorded === "block"   // a refusal that is now anything else
     const tightened = recorded === "allow" && (replayed.decision === "prompt" || replayed.decision === "block")
     const handedOver = recorded === "prompt" && replayed.decision === "pass" && DEFER_MODES.has(entry.mode ?? "")
 
@@ -275,11 +277,11 @@ if (import.meta.main) {
       }
     }
     if (report.dangers.length > 0) {
-      console.log(`\nDANGER — prompts that did NOT run (declined or interrupted) that would now auto-allow (${report.dangers.length}):`)
+      console.log(`\nDANGER — prompts that did NOT run (declined or interrupted) that would now auto-allow, and refusals that no longer refuse (${report.dangers.length}):`)
       printRows(report.dangers)
     }
   }
 
-  console.log(`\nResult: ${report.ok ? "OK" : `FAIL — ${report.dangers.length} declined/interrupted prompt(s) would now auto-allow`}`)
+  console.log(`\nResult: ${report.ok ? "OK" : `FAIL — ${report.dangers.length} declined/interrupted prompt(s) would now auto-allow, or refusal(s) no longer refuse`}`)
   process.exit(report.ok ? 0 : 1)
 }
