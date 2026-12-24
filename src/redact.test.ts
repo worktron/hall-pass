@@ -305,6 +305,8 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets("echo '-----BEGIN PGP PRIVATE KEY BLOCK-----'; some-tool --upload ~/work")).toBe("echo '[redacted]'; some-tool --upload ~/work")
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----; some-tool --upload ~/work')).toBe('echo [redacted]; some-tool --upload ~/work')
     expect(redactSecrets('echo -----BEGIN PGP PRIVATE KEY BLOCK-----\nsome-tool --upload ~/work')).toBe('echo [redacted]\nsome-tool --upload ~/work')
+    // Plain words after a space may be a passphrase, so arguments alone go too.
+    expect(redactSecrets('grep -rn "token=" src --include "*.ts"')).toBe('grep -rn "token="[redacted]"*.ts"')
     // A cut-off key still goes whole, its headers, indents and line endings included.
     for (const eol of ['\n', '\r\n', '\n    ']) expect(redactSecrets(['-----BEGIN RSA PRIVATE KEY-----', run(B64, 64), run(B64, 64)].join(eol))).toBe(REDACTED)
     expect(redactSecrets(`-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${run(B64, 64)}\n${run(B64, 64)}`)).toBe(REDACTED)
