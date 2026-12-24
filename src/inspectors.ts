@@ -86,7 +86,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   inner.allWorked = ctx.allWorked && stopsAtFailure(ast)
   const results: EvalResult[] = []
   const assigns = extractAllAssigns(ast)
-  inner.maySetEnv = ctx.maySetEnv || maySetEnv(script, commands, assigns)
+  if (maySetEnv(script, commands, assigns)) ctx.startupFile.maySet = true
   if (hidesCommand(ast, script, assigns)) results.push({ decision: "pass", reason: "unknown: a command hidden in a pattern or an index" })
   for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
     const decision = checkNamedFiles(redirect.path, redirect.op, ctx.config, inner.scope)

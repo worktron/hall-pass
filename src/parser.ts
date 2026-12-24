@@ -348,17 +348,26 @@ export function extractAllAssigns(node: unknown, vars?: LiteralVars): AssignInfo
   if (Array.isArray(node)) return node.flatMap((item) => extractAllAssigns(item, vars))
   const n = node as Record<string, unknown>
   const assigns = [n.Assigns, n.Type === "DeclClause" ? n.Args : []].flatMap((list) => (Array.isArray(list) ? (list as Array<Record<string, unknown>>) : []))
+  // `\export X=1` and `command export X=1` run the same builtin as a plain command.
+  const words = n.Type === "CallExpr" && Array.isArray(n.Args) ? n.Args.map((word) => extractWordValue(word as Record<string, unknown>, vars) ?? "") : []
+  const builtin = words.findIndex((word) => !/^(?:command|builtin|-.*)$/.test(word))
+  const declared = /^(?:export|declare|typeset|readonly|local)$/.test(words[builtin] ?? "") ? words.slice(builtin + 1).flatMap(readDeclaration) : []
   const own = assigns.flatMap((a) => {
     const name = (a.Name as Record<string, unknown> | undefined)?.Value as string | undefined
     if (!name && a.Value) {
       // `export "X=1"`: a quoted declaration is one word, with no name of its own.
-      const quoted = /^([A-Za-z_]\w*)\+?=([^]*)$/.exec(extractWordValue(a.Value as Record<string, unknown>, vars) ?? "")
-      return quoted ? [{ name: quoted[1]!, value: quoted[2]! }] : []
+      return readDeclaration(extractWordValue(a.Value as Record<string, unknown>, vars) ?? "")
     }
     if (!name || a.Naked) return []   // `export X` sets nothing
     return [{ name, value: a.Value ? extractWordValue(a.Value as Record<string, unknown>, vars) ?? "" : "" }]
   })
-  return [...own, ...Object.values(n).flatMap((v) => extractAllAssigns(v, vars))]
+  return [...declared, ...own, ...Object.values(n).flatMap((v) => extractAllAssigns(v, vars))]
+}
+
+/** The variable one word of an export or declare sets, if it sets one. */
+function readDeclaration(word: string): AssignInfo[] {
+  const set = /^([A-Za-z_]\w*)\+?=([^]*)$/.exec(word)
+  return set ? [{ name: set[1]!, value: set[2]! }] : []
 }
 
 function leftmostCommand(node: unknown, vars?: LiteralVars): CommandInfo | null {

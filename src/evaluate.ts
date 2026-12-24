@@ -88,8 +88,8 @@ export interface EvalContext {
   nested?: boolean
   /** The line sets GIT_DIR or GIT_WORK_TREE, so a git command may be about any repository. */
   gitMoved?: boolean
-  /** The line may set ENV, which names a file an interactive shell runs first. */
-  maySetEnv?: boolean
+  /** Whether the line may set ENV, which names a file an interactive shell runs first. Shared with the scripts inside it. */
+  startupFile: { maySet: boolean }
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
   within: (scope: Scope, commands?: CommandInfo[]) => EvalContext
@@ -126,6 +126,7 @@ export function createEvalContext(
     pipelineCommands,
     earlier: [],
     ranInside: [],
+    startupFile: { maySet: false },
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
     within: (inner, commands) => scopedContext(ctx, inner, commands),
   }
@@ -248,7 +249,7 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     return { decision: "prompt", reason: `${name}: ${task}`, message: `"${name} ${task}" changes what a public registry serves` }
   }
 
-  if (ctx.maySetEnv && PIPE_SHELLS.has(name) && isInteractive(cmdInfo.args)) {
+  if (ctx.startupFile.maySet && PIPE_SHELLS.has(name) && isInteractive(cmdInfo.args)) {
     return { decision: "prompt", reason: "dangerous env: ENV", message: `Sets "ENV", a file an interactive "${name}" runs first`, hard: true }
   }
 
