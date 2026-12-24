@@ -216,7 +216,7 @@ bun run uninstall:codex      # Codex
 ### Verify
 
 ```bash
-bun test
+bun run test
 ```
 
 ## Configuration
