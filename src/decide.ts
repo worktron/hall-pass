@@ -12,7 +12,7 @@
 import { resolve } from "path"
 import { existsSync } from "fs"
 import { extractAllAssigns, extractCommandInfos, extractRedirects, extractPipeTargets, hidesCommand, readAst } from "./parser.ts"
-import { assignmentInjects } from "./injection.ts"
+import { injectsCode } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
@@ -335,7 +335,7 @@ export async function decide(
   const runsUnseen = inBash === null || hidesCommand(ast, command, assigns)
   const gitMoved = assigns.some(({ name }) => name === "GIT_DIR" || name === "GIT_WORK_TREE")
   for (const { name, value } of assigns) {
-    if (assignmentInjects(name, value)) {
+    if (injectsCode(name, value)) {
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `dangerous env: ${name}`, layer: "evaluate" })
       return hardStop(`dangerous env: ${name}`, `Sets dangerous variable "${name}"`)
     }

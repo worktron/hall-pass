@@ -460,7 +460,8 @@ function checkKnownSettings(
     // A push that names no branch, or HEAD, goes to the branch it stands on.
     const namesNone = refspecs.length < 2 || refspecs.slice(1).some((r) => /^\+?(?:HEAD|@)$/.test(r))
     let nowhere = false   // the branch it stands on cannot be read
-    if (isPush && repo && namesNone && !flags.includes("--tags")) {
+    // `--tags` with nothing named sends only tags; beside a branch it adds them.
+    if (isPush && repo && namesNone && !(flags.includes("--tags") && refspecs.length < 2)) {
       if (refspecs.length === 0) refspecs.push("origin")
       for (const { branch, unsure } of branchesStoodOn(repo, args, location.dir)) {
         if (branch === null || (unsure && branches.has(branch))) nowhere = true
@@ -468,7 +469,8 @@ function checkKnownSettings(
       }
     }
     for (const [i, arg] of refspecs.entries()) {
-      const written = (arg.includes(":") ? arg.split(":").pop()! : arg).replace(/^\+/, "").replace(/^(?:refs\/)?heads\//, "")
+      // `:` alone sends every branch both sides have.
+      const written = /^\+?:$/.test(arg) ? "*" : (arg.includes(":") ? arg.split(":").pop()! : arg).replace(/^\+/, "").replace(/^(?:refs\/)?heads\//, "")
       const target = isPush && i >= 1 && written.includes("*") ? [...branches].find((b) => new Bun.Glob(written).match(b)) ?? written : written
       if (branches.has(target)) {
         if (isPush && pushStaysLocal(i >= 1 ? refspecs[0] : undefined, flags, location)) return safe

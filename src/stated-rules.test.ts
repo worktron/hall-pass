@@ -790,8 +790,8 @@ const RULES: Rule[] = [
   },
   {
     title: "a variable called ENV is a deployment target unless it holds a file",
-    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh"],
-    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls"],
+    stopped: ["ENV=/tmp/x.sh; ls", "export ENV=/tmp/x.sh", "ENV=/tmp/x.sh ls", "env ENV=/tmp/x.sh ls"],
+    allowed: ["ENV=staging; echo $ENV", "export ENV=staging; ls", "ENV=staging ls", "env ENV=staging ls"],
   },
   {
     title: "a public registry is written",
@@ -827,6 +827,8 @@ const RULES: Rule[] = [
     title: "files that decide what runs without asking are changed only by the user",
     like: "echo x > .env",
     stopped: [
+      "cp a ~/.gitconfig -v",
+      "cp a .git/hooks/pre-commit -v",
       "cp a .git/config",
       "cp a .git/hooks/pre-commit",
       "echo x > .hall-pass",
@@ -902,10 +904,11 @@ describe("where a command runs decides what it touches", () => {
   })
 
   test("a push that names no branch goes where the line left the repository", async () => {
-    const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push"]
+    const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push", "git push origin HEAD --tags", "git push origin :"]
     expect(await judge(onMain, copy)).toEqual(onMain.map(() => "stopped"))
     const surelyOnX = ["B=x; git switch -c $B && git push -u origin HEAD", "git switch -c x && git push -u origin HEAD", 'git switch -c x && git commit -m "$(cat m)" && git push 2>&1 | tail -3']
     expect(await judge(surelyOnX, copy)).toEqual(surelyOnX.map(() => "allowed"))
+    expect(await judge(["git push --tags", "git push origin --tags"], copy)).toEqual(["allowed", "allowed"])
     // The switch may have failed, which leaves the line on main.
     const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push", "OUT=$(git switch -c x 2>&1); git push", "(git switch -c x; git push)", "if true; then git switch -c x; git push; fi", "git switch x | git push", 'OUT=$(g""it switch -c x 2>&1); git push']
     expect(await judge(perhapsOnMain, copy)).toEqual(perhapsOnMain.map(() => "reviewed"))

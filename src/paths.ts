@@ -323,7 +323,7 @@ export function checkCommandPaths(
   const args = commandInfo.args.slice(1)
   const written = writtenWords(commandInfo.name, args)
   // cp's words before its last one are its sources, unless -t names the target first.
-  const lastSource = commandInfo.name === "cp" && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? args.length - 1 : 0
+  const lastSource = commandInfo.name === "cp" && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? args.findLastIndex((a) => !a.startsWith("-")) : 0
   let unknown: string | undefined
 
   for (const [i, arg] of args.entries()) {
