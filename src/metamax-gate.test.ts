@@ -90,6 +90,8 @@ const writes: Record<string, string[]> = {
     `O='-s -X PUT'; curl $O ${GATE}`,
     `args=(-X PUT ${GATE}); args+=(-d x); curl -s "\${args[@]}"`,
     `for m in GET PUT; do curl -X $m ${GATE}; done`,
+    // More ways than are tried: the ones that name a method come first.
+    `for h in ${Array.from({ length: 40 }, (_, i) => i).join(" ")}; do for m in GET PUT; do curl -H "x: $h" -X $m ${GATE}; done; done`,
     `for p in agent gate; do curl -X PUT localhost:6201/api/settings/$p; done`,
     `for p in /api/settings/agent /api/settings/gate; do curl -X PUT localhost:6201$p; done`,
     `api() { curl -s "$@"; }; api -X PUT ${GATE}`,
