@@ -446,8 +446,9 @@ function checkKnownSettings(
     const branches = new Set([...PROTECTED_BRANCHES, ...(customProtectedBranches ?? [])])
     const flag = subcommand === "push" ? hardUnsafe : unsafe
     let unknownTarget: string | undefined
-    const words = rest.flatMap((word) => braces(word))
     const isPush = subcommand === "push"
+    // No remote or branch has a space in its name, so a value with one is several words, an option first or not.
+    const words = (isPush ? [...flags.filter((f) => /\s/.test(f)), ...rest].flatMap((word) => word.trim().split(/\s+/)).filter((word) => !word.startsWith("-")) : rest).flatMap((word) => braces(word))
     const pushesAll = isPush && flags.some((f) => ["--all", "--branches", "--mirror"].includes(f))
     const refspecs = pushesAll ? [rest[0] ?? "origin", "*"] : words
     // A push that names no branch, or HEAD, goes to the branch it stands on.
@@ -521,7 +522,9 @@ function branchesStoodOn({ earlier = [], allWorked }: GitRepo, push: string[], d
       if (folder(words.slice(1)) !== here) return [stand, ...after]
       return allWorked || after.includes(stand) ? after : [...after, { ...stand, unsure: true }]
     }))
-    stands = [...new Map(next.map((s) => [`${s.now}\n${s.before}\n${s.unsure ?? false}`, s])).values()].slice(0, 64)
+    stands = [...new Map(next.map((s) => [`${s.now}\n${s.before}\n${s.unsure ?? false}`, s])).values()]
+    // Too many to follow: the rest are branches nobody has read.
+    if (stands.length > 64) stands = [...stands.slice(0, 64), { now: "$", before: "$" }]
   }
   const read = (name: string): string | null => {
     if (name === AT_START) return dir ? gitQuery(dir, ["symbolic-ref", "--short", "HEAD"]) : null

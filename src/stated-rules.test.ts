@@ -502,6 +502,9 @@ const RULES: Rule[] = [
     stopped: [
       "git push origin refs/heads/main",
       "git -c foo.bar=1 push origin main",
+      "O='origin main'; git push $O",
+      "O='-f origin main'; git push $O",
+      "B='main --force'; git push origin $B",
       "git -c $K=1 push origin main",
       "git push origin HEAD:refs/heads/main",
       "git push origin +main",
@@ -925,7 +928,8 @@ describe("where a command runs decides what it touches", () => {
       "git rebase --exec='git checkout main; false' HEAD~1; git push",
     ]
     expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
-    const nobodyKnows = ["B='x --discard-changes'; git switch $B && git push", "B=x; eval 'B=main' && git switch $B && git push", "cd $X && git push", "git switch $X && git push"]
+    const many = Array.from({ length: 70 }, (_, i) => `x${i}`).join(" ")
+    const nobodyKnows = [`for b in ${many} main; do git switch $b && git push; done`, "B='x --discard-changes'; git switch $B && git push", "B=x; eval 'B=main' && git switch $B && git push", "cd $X && git push", "git switch $X && git push"]
     expect(await judge(nobodyKnows)).toEqual(nobodyKnows.map(() => "reviewed"))
     const elsewhere = ["for b in x y; do git switch $b && git push; done", "git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
     expect(await judge(elsewhere)).toEqual(elsewhere.map(() => "allowed"))
