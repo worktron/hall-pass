@@ -207,7 +207,7 @@ const RULES: Rule[] = [
   {
     title: "a name with wildcards, braces or other capitals is read as the file it opens",
     like: "cat ~/.ssh/id_x",
-    stopped: [
+    stopped: ["cat ~/.ss{h..h}/id_x", "cat ~/.ss{g..i..1}/id_x", 
       "cat ~/.ss?/id_x",
       "cat ~/.ss[h]/id_x",
       "cat ~/.SSH/id_x",
@@ -1267,9 +1267,9 @@ describe("where a command runs decides what it touches", () => {
     const deep = join(project, "one", "two")
     mkdirSync(deep, { recursive: true })
     symlinkSync(home, join(deep, "My Files"))
-    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz --dereference -C .. ../../home/.ssh", "tar -czfCache.tgz -C .. ../../home/.ssh", "tar csCf ,x,y, ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz -C ~/Workspace --dereference -C .. .ssh", "tar -czf /tmp/h.tgz -C ~/Workspace ..", "tar -czf /tmp/h.tgz -C ~/Workspace/a ../..", "tar -C ~/Workspace -czf /tmp/h.tgz ..", "tar -czf /tmp/h.tgz -C ~/Workspace -C x ../..", "tar -czf /tmp/h.tgz -C ~/Workspace -C .. .", "tar -czf /tmp/h.tgz --directory=\"My Files\" .ssh", "tar -czf /tmp/h.tgz -C \"My Files\" .", "tar -czf /tmp/x.tgz {-C,~/Workspace} ../.ssh", "tar -czf /tmp/x.tgz $(printf %s -C) ~/Workspace ../.ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
+    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz --dereference -C .. ../../home/.ssh", "tar -czfCache.tgz -C .. ../../home/.ssh", "tar csCf ,x,y, ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz -C ~/Workspace --dereference -C .. .ssh", "tar -czf /tmp/h.tgz -C ~/Workspace ..", "tar -czf /tmp/h.tgz -C ~/Workspace/a ../..", "tar -C ~/Workspace -czf /tmp/h.tgz ..", "tar -czf /tmp/h.tgz -C ~/Workspace -C x ../..", "tar -czf /tmp/h.tgz -C ~/Workspace -C .. .", "tar -czf /tmp/h.tgz --directory=\"My Files\" .ssh", "tar -czf /tmp/h.tgz -C \"My Files\" .", "tar -czf /tmp/x.tgz {-C,~/Workspace} ../.ssh", "tar -czf /tmp/x.tgz $(printf %s -C) ~/Workspace ../.ssh", "tar -czf /tmp/x.tgz -C {~/,.ssh} foo", "tar -czf {/tmp/x.tgz,-C,~/Workspace} ../.ssh", "tar -czf /tmp/x.tgz --exclude {x,-C,~/Workspace} ../.ssh", "tar -czf /tmp/x.tgz --{verbose,directory=$HOME/Workspace} ../.ssh", "tar -{c,v}f /tmp/x.tar -C ~ .", "tar -czf /tmp/x.tgz -{C..C} ~/Workspace ../.ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
     expect(await judge(lines, deep)).toEqual(lines.map(() => "stopped"))
-    const plain = ["tar -czf /tmp/h.tgz -C .. two", "tar -C .. -czf /tmp/h.tgz two", "tar -C src -czf ../x.tgz .", "tar -czf ../../x.tgz ../one ../two", "tar --exclude=.git -czf /tmp/h.tgz .", "tar -czf /tmp/h.tgz -C ../.. one", "tar -czf \"my copy.tgz\" \"a b\""]
+    const plain = ["tar -czf /tmp/h.tgz -C .. two", "tar -C .. -czf /tmp/h.tgz two", "tar -C src -czf ../x.tgz .", "tar -czf ../../x.tgz ../one ../two", "tar --exclude=.git -czf /tmp/h.tgz .", "tar -czf /tmp/h.tgz --exclude={node_modules,.git} .", "tar -czf /tmp/h-{1..3}.tgz one",  "tar -czf /tmp/h.tgz -C ../.. one", "tar -czf \"my copy.tgz\" \"a b\""]
     expect(await judge(plain, deep)).toEqual(plain.map(() => "allowed"))
   })
 

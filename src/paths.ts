@@ -79,9 +79,18 @@ const NAMED_SECRET = /^(?:secret|credentials)/i
 /** Words and files looked at for one word of a command. */
 const MAX_MATCHES = 256
 
+/** `{a..e}` written out as `{a,b,c,d,e}`, and `{h..h}` as `h`. A step only leaves some out. */
+function writtenOut(word: string): string {
+  return word.replace(/\{([a-zA-Z0-9])\.\.([a-zA-Z0-9])(?:\.\.-?\d+)?\}/g, (_, from: string, to: string) => {
+    const [low, high] = [from.charCodeAt(0), to.charCodeAt(0)].sort((a, b) => a - b) as [number, number]
+    const letters = Array.from({ length: high - low + 1 }, (_, i) => String.fromCharCode(low + i))
+    return letters.length === 1 ? letters[0]! : `{${letters.join(",")}}`
+  })
+}
+
 /** The words a brace list stands for; the word itself when it has none. */
 export function braces(word: string): string[] {
-  let words = [word]
+  let words = [writtenOut(word)]
   for (let round = 0; round < 6 && words.length < MAX_MATCHES; round++) {
     const next = words.flatMap((w) => {
       const m = w.match(/^([^]*?)\{([^{}]*,[^{}]*)\}([^]*)$/)
@@ -181,7 +190,7 @@ function isWritten(name: string, args: string[], i: number): boolean {
 
 /** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
 function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolean {
-  return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
+  return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[${\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[${\s]/.test(name))
 }
 
 /**
@@ -192,8 +201,8 @@ function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolea
 function packedFiles(args: string[], scope?: Scope): string[] {
   const excused = packsOnlyNames(args) ? 4 : -1
   // Only after letters that take no value; anywhere else the archive counts as a name.
-  const isArchive = (i: number) => /^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!))
-  // `{-C,~/a}` and `$(…)` may turn into options, so then any word may be a value.
+  const isArchive = (i: number) => !args[i]!.includes("{") && (/^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!)))
+  // `-{C..C}` and `$(…)` may turn into options, so then any word may be a value.
   const hidden = args.some((a) => /[{$]/.test(a))
   const words = args.flatMap((arg, i) => {
     // `-C../x` and `--directory=../x` hold their word.
@@ -228,7 +237,9 @@ function uploadedWords(args: string[]): (i: number) => boolean {
  * is not in PATH_AWARE_COMMANDS. A bare word counts only when such a file is
  * there, since most words are not files.
  */
-export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
+export function checkEveryWord({ name, args: written }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
+  // What a word means to tar depends on its place, so brace lists are split first, as the shell does.
+  const args = name === "tar" ? written.flatMap(braces) : written
   const open: PathDecision = { allowed: true, reason: "" }
   if (NO_FILE_WORDS.has(name)) return open
   // git's words are branches and paths in the repository, but for a file it is told to write.
