@@ -79,6 +79,9 @@ const NAMED_SECRET = /^(?:secret|credentials)/i
 /** Words and files looked at for one word of a command. */
 const MAX_MATCHES = 256
 
+/** Names times folders looked up for one tar, about half a second's work. */
+const MAX_LOOKUPS = 10_000
+
 /** `{a..e}` written out as `{a,b,c,d,e}`, and `{h..h}` as `h`. A step only leaves some out. */
 function writtenOut(word: string): string {
   return word.replace(/\{([a-zA-Z0-9])\.\.([a-zA-Z0-9])(?:\.\.-?\d+)?\}/g, (_, from: string, to: string) => {
@@ -198,8 +201,9 @@ function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolea
  * tells tar to move: each word, looked up from the line's folder and from every
  * word that could be an option's value, climbing as far as all its `..` could take it.
  * Only when `sure` does a word's place, such as after `--exclude`, leave it out.
+ * Null when that is more than the hook has time for.
  */
-function packedFiles(args: string[], sure: boolean, scope?: Scope): string[] {
+function packedFiles(args: string[], sure: boolean, scope?: Scope): string[] | null {
   const excused = sure && packsOnlyNames(args) ? 4 : -1
   // Only after letters that take no value; anywhere else the archive counts as a name.
   const isArchive = (i: number) => sure && (/^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!)))
@@ -221,6 +225,7 @@ function packedFiles(args: string[], sure: boolean, scope?: Scope): string[] {
   for (const w of words.filter((w) => w.value)) for (const folder of filesNamed(w.word, { places: start })) climb(folder, ups - w.ups)
   // `..` is one of the folders climbed to.
   const names = new Set(words.filter((w) => w.tested).map((w) => w.word.replace(/^(?:\.\.?(?:\/+|$))+/, "") || "."))
+  if (names.size * folders.size > MAX_LOOKUPS) return null
   return [...names].flatMap((name) => filesNamed(name, { places: [...folders] }))
 }
 
@@ -252,7 +257,9 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
   const packs = name === "tar" && (tarPacks(args) || tarPacks(written))
   const excused = packs && sure && packsOnlyNames(args) ? 4 : -1
-  for (const file of packs ? packedFiles(args, sure, scope) : []) {
+  const packed = packs ? packedFiles(args, sure, scope) : []
+  if (!packed) return { allowed: false, reason: "more names and folders than hall-pass can look up" }
+  for (const file of packed) {
     const decision = checkFilePath(file, "read", config)
     const held = decision.allowed ? protectedInside(file, config) : decision
     if (held) return held

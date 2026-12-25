@@ -1273,6 +1273,11 @@ describe("where a command runs decides what it touches", () => {
     expect(await judge(plain, deep)).toEqual(plain.map(() => "allowed"))
   })
 
+  test("tar given more names than there is time to look up is stopped", async () => {
+    const names = Array.from({ length: 300 }, (_, i) => `src/file${i}.ts`).join(" ")
+    expect(await judge([`tar -czf "$OUT" ${names}`, `tar -czf /tmp/x.tgz ${names}`])).toEqual(["stopped", "allowed"])
+  })
+
   test("a push from a copy in a temp folder goes where its remote says", async () => {
     expect(await judge(["git push origin main", "git push", "git push origin dev"], copy)).toEqual(["stopped", "stopped", "allowed"])
     expect(await judge(["git push origin main", "git push"], local)).toEqual(["allowed", "allowed"])
