@@ -193,12 +193,14 @@ function packedFiles(args: string[], scope?: Scope): string[] {
   const excused = packsOnlyNames(args) ? 4 : -1
   // Only after letters that take no value; anywhere else the archive counts as a name.
   const isArchive = (i: number) => /^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!))
+  // `{-C,~/a}` and `$(…)` may turn into options, so then any word may be a value.
+  const hidden = args.some((a) => /[{$]/.test(a))
   const words = args.flatMap((arg, i) => {
     // `-C../x` and `--directory=../x` hold their word.
     const word = arg.startsWith("-") ? arg.match(/^(?:-[a-zA-Z]*?C|--[a-z-]+=)([^]+)$/)?.[1] : arg
     if (i === 0 || !word || isArchive(i) || word.includes("$") || /^--(?:ex|in)clude\b/.test(arg) || /^--(?:ex|in)clude$/.test(args[i - 1]!)) return []
     // An option's value follows it, and those of tar's dashless first word follow that word.
-    const value = arg.startsWith("-") || args[i - 1]!.startsWith("-") || (/^[a-zA-Z]+$/.test(args[1]!) && i <= args[1]!.length + 1)
+    const value = hidden || arg.startsWith("-") || args[i - 1]!.startsWith("-") || (/^[a-zA-Z]+$/.test(args[1]!) && i <= args[1]!.length + 1)
     return [{ word, value, tested: i !== excused, ups: word.split("/").filter((part) => part === "..").length }]
   })
   const ups = words.reduce((sum, w) => sum + w.ups, 0)
