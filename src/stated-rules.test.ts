@@ -913,15 +913,17 @@ describe("where a command runs decides what it touches", () => {
     expect(await judge(["git push origin main", "git push"], local)).toEqual(["allowed", "allowed"])
   })
 
-  test("a push that names no branch goes where the line left the repository", async () => {
+  describe("a push that names no branch goes where the line left the repository", () => {
+    const expectEach = (name: string, lines: string[], judgment: Judgment, cwd = project) =>
+      test(name, async () => expect(await judge(lines, cwd)).toEqual(lines.map(() => judgment)))
+
     const onMain = ["git rebase origin/dev && git push", "git checkout src/a.ts && git push", "git worktree list && git push", "git fetch; git push origin HEAD", "git checkout Makefile && git push", "git push origin HEAD --tags", "git push origin :"]
-    expect(await judge(onMain, copy)).toEqual(onMain.map(() => "stopped"))
+    expectEach("on main", onMain, "stopped", copy)
     const surelyOnX = ["B=x; git switch -c $B && git push -u origin HEAD", "git switch -c x && git push -u origin HEAD", 'git switch -c x && git commit -m "$(cat m)" && git push 2>&1 | tail -3']
-    expect(await judge(surelyOnX, copy)).toEqual(surelyOnX.map(() => "allowed"))
-    expect(await judge(["git push --tags", "git push origin --tags"], copy)).toEqual(["allowed", "allowed"])
-    // The switch may have failed, which leaves the line on main.
+    expectEach("on a branch the line surely switched to", surelyOnX, "allowed", copy)
+    expectEach("tags alone", ["git push --tags", "git push origin --tags"], "allowed", copy)
     const perhapsOnMain = ["git switch -c x; git push", "git switch x || git push", "git switch x | tail -1 && git push", "git checkout x && git push", "OUT=$(git switch -c x 2>&1); git push", "(git switch -c x; git push)", "if true; then git switch -c x; git push; fi", "git switch x | git push", 'OUT=$(g""it switch -c x 2>&1); git push']
-    expect(await judge(perhapsOnMain, copy)).toEqual(perhapsOnMain.map(() => "reviewed"))
+    expectEach("on main if the switch failed", perhapsOnMain, "reviewed", copy)
 
     const toMain = [
       "git switch main && git rebase dev && git push",
@@ -942,12 +944,13 @@ describe("where a command runs decides what it touches", () => {
       "env A=1 git switch main && git push",
       "git rebase --exec='git checkout main; false' HEAD~1; git push",
     ]
-    expect(await judge(toMain)).toEqual(toMain.map(() => "stopped"))
+    expectEach("moved to main by the line, a switch", toMain.slice(0, 9), "stopped")
+    expectEach("moved to main by the line, a variable, script or wrapper", toMain.slice(9), "stopped")
     const many = Array.from({ length: 70 }, (_, i) => `x${i}`).join(" ")
     const nobodyKnows = [`for b in ${many} main; do git switch $b && git push; done`, "B='x --discard-changes'; git switch $B && git push", "B=x; eval 'B=main' && git switch $B && git push", "cd $X && git push", "git switch $X && git push"]
-    expect(await judge(nobodyKnows)).toEqual(nobodyKnows.map(() => "reviewed"))
+    expectEach("on a branch nobody can read", nobodyKnows, "reviewed")
     const elsewhere = ["for b in x y; do git switch $b && git push; done", "git switch x; git push", "bash -c 'git switch x'; git push", "git switch main && git pull && git switch - && git push", "git rebase origin/main && git push", "git worktree list && git push"]
-    expect(await judge(elsewhere)).toEqual(elsewhere.map(() => "allowed"))
+    expectEach("on another branch", elsewhere, "allowed")
   })
 
   test("a push follows a cd that must have worked, a folder in a variable included", async () => {

@@ -309,22 +309,25 @@ describe("a shell judged by the repository script it runs", () => {
     expect(judge(cmd("bash", "scripts"), repo)).toEqual(scriptPrompt("bash"))
   })
 
-  test("a tracked or trusted file named as an option's value → the line is not allowed by it", () => {
+  describe("a tracked or trusted file named as an option's value → the line is not allowed by it", () => {
     const trusting = { ...TEST_CONFIG, commands: { ...TEST_CONFIG.commands, safe_scripts: ["**/x.sh"] } }
-    for (const rest of [["-c", "python3 /tmp/evil.py"], ["/tmp/evil.sh"], ["-i", "-c", "echo hi"]]) {
-      for (const option of ["--rcfile", "--init-file", "-rcfile", "--emulate", "-O"]) {
+    test.each(["--rcfile", "--init-file", "-rcfile", "--emulate", "-O"])("%s", (option) => {
+      for (const rest of [["-c", "python3 /tmp/evil.py"], ["/tmp/evil.sh"], ["-i", "-c", "echo hi"]]) {
         const line = cmd("bash", option, "scripts/x.sh", ...rest)
         expect(judge(line, repo)).toEqual(scriptPrompt("bash"))
         expect(evaluateBashCommand(line, createEvalContext(trusting, [], shfmtBin)).decision).toBe("prompt")
       }
-    }
-    // The shell runs its input, and the file is only an argument.
-    for (const options of [["-o", "shinstdin"], ["-s"], ["-euo", "shinstdin"]]) {
-      const line = { ...cmd("zsh", ...options, "scripts/x.sh"), stdin: "rm -rf ~/Documents\n" }
-      expect(judge(line, repo)).toEqual(scriptPrompt("zsh"))
-      expect(evaluateBashCommand(line, createEvalContext(trusting, [], shfmtBin)).decision).toBe("prompt")
-    }
-    expect(judge(cmd("bash", "--rcfile", "scripts/x.sh", "-c", "git push origin main"), repo)).toEqual(judge(cmd("git", "push", "origin", "main"), repo))
+    })
+    test("a shell that runs its input, with the file only an argument", () => {
+      for (const options of [["-o", "shinstdin"], ["-s"], ["-euo", "shinstdin"]]) {
+        const line = { ...cmd("zsh", ...options, "scripts/x.sh"), stdin: "rm -rf ~/Documents\n" }
+        expect(judge(line, repo)).toEqual(scriptPrompt("zsh"))
+        expect(evaluateBashCommand(line, createEvalContext(trusting, [], shfmtBin)).decision).toBe("prompt")
+      }
+    })
+    test("a hard stop in the script still counts", () => {
+      expect(judge(cmd("bash", "--rcfile", "scripts/x.sh", "-c", "git push origin main"), repo)).toEqual(judge(cmd("git", "push", "origin", "main"), repo))
+    })
   })
 
   test("bash -n scripts/x.sh → allow", () => {
