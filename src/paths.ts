@@ -357,13 +357,24 @@ function readsFolders(name: string, args: string[]): boolean {
   return name === "rsync"
 }
 
-/** Whether tar makes or adds to an archive. With a word hall-pass cannot read, it does unless its first option says it unpacks or lists. */
+/** Whether tar makes or adds to an archive. With a word hall-pass cannot read, it does unless its options surely say it unpacks or lists. */
 function tarPacks(args: string[]): boolean {
   // The first word may leave out the dash. After C, f, T or X the rest of a dashed word is a value.
   const adds = args.some((a, i) => (i === 1 && /^[a-zA-Z]*[cru]/.test(a)) || /^-[abd-eg-zABD-SU-WYZ]*[cru]|^-c|^--(?:cr[eat]*|ap[pend]*|up[date]*)$/.test(a))
-  if (adds || !args.some((a) => /[{$]/.test(a))) return adds
-  const option = args.findIndex((a, i) => i > 0 && !/^--[a-z-]+=[^{$]*$/.test(a))
-  return !/^-?[abd-eg-zABD-SU-WYZ]*[xt]|^--(?:ext[ract]*|get|li[st]*)$/.test(args[option] ?? "")
+  return adds || (args.some((a) => /[{$]/.test(a)) && !surelyUnpacks(args))
+}
+
+/** Reads tar's options in order, each with its value, up to the one that says it unpacks or lists; false once a word could be anything else. */
+function surelyUnpacks(args: string[]): boolean {
+  if (/^[a-zA-Z]/.test(args[1] ?? "")) return /^[a-zA-Z]*[xt]/.test(args[1]!)
+  for (let i = 1; i < args.length; i++) {
+    const word = args[i]!
+    if (/^-[ahijk-rt-zABJPSUZ]*[xt]|^--(?:ext[ract]*|get|li[st]*)$/.test(word)) return true
+    if (/[{$]/.test(word)) return false
+    if (/^--[a-z-]+=|^-[ahijk-rt-zABJPSUZ]+$|^--(?:no-[a-z-]+|overwrite|verbose|gzip|bzip2|xz|zstd|keep-old-files|preserve-permissions|same-owner)$/.test(word)) continue
+    if (!/^-[ahijk-rt-zABJPSUZ]*[bCfTX]$|^--(?:directory|cd|file|exclude|strip-components)$/.test(word) || /[{$]/.test(args[++i] ?? "$")) return false
+  }
+  return false
 }
 
 /** Determine the operation type for a command. */
