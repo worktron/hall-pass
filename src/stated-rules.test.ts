@@ -1186,6 +1186,7 @@ const RULES: Rule[] = [
       "kill 12345",
       "docker exec -it mysql ls /var/lib/mysql",
       "docker run -d --restart always --name mysql -e A=b mysql:8",
+      "docker run -d --platform=linux/amd64 --name mysql -e A=b mysql:8",
       "docker exec mysql ls /var/lib/mysql",
       "docker run --name mysql -d mysql:8",
       "docker exec -it db psql",
@@ -1265,7 +1266,7 @@ describe("where a command runs decides what it touches", () => {
   test("each folder tar moves to is followed from the one before", async () => {
     const deep = join(project, "one", "two")
     mkdirSync(deep, { recursive: true })
-    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh"]
+    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
     expect(await judge(lines, deep)).toEqual(lines.map(() => "stopped"))
     expect(await judge(["tar -czf /tmp/h.tgz -C .. two"], deep)).toEqual(["allowed"])
   })

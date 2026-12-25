@@ -186,13 +186,21 @@ function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolea
 
 /** Every folder tar's names could be read from: each -C moves on from the one before, as cd does. */
 function tarFolders(args: string[], scope?: Scope): string[] {
-  let reached = scope?.places ?? scope?.perhaps ?? [resolve(".")]
-  for (const [i, arg] of args.entries()) {
-    const move = arg.match(/^(?:-[a-zA-Z]*?C|--(?:directory|cd)(?:=|$))([^]*)$/)
-    const folder = move && (move[1] || args[i + 1])
-    if (folder) reached = [...new Set([...reached, ...filesNamed(folder, { places: reached })])].slice(0, 64)
+  let current = scope?.places ?? scope?.perhaps ?? [resolve(".")]
+  const reached = new Set(current)
+  const move = (folder: string | undefined) => {
+    if (!folder) return
+    current = [...new Set(filesNamed(folder, { places: current }))]
+    for (const place of current) reached.add(place)
   }
-  return reached
+  // `tar czfC <archive> <folder> <names>`: the words after it are its letters' values, in turn.
+  const letters = args[1]?.match(/^[a-zA-Z]*C[a-zA-Z]*$/)?.[0].match(/[bfCTXI]/g) ?? []
+  letters.forEach((letter, i) => { if (letter === "C") move(args[2 + i]) })
+  for (const [i, arg] of args.entries()) {
+    const option = i > 0 && arg.match(/^(?:-[a-zA-Z]*?C|--(?:d[a-z]*|cd)(?:=|$))([^]*)$/)
+    if (option) move(option[1] || args[i + 1])
+  }
+  return [...reached]
 }
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
