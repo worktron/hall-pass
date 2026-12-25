@@ -61,12 +61,12 @@ describe("possibleValues", () => {
     }
   })
 
-  test("string surgery, read, printf -v, X+= make a name unknown", async () => {
+  test("string surgery, read, printf -v make a name unknown, X+= adds to what it held", async () => {
     const v = await valuesOf("A=.envx; echo ${A%x}; read -r R; printf -v P '%s' x; C=a; C+=b; mapfile M")
     expect(v.get("A")).toEqual([".envx", "$A"])
     expect(v.get("R")).toEqual(["$R"])
     expect(v.get("P")).toEqual(["$P"])
-    expect(v.get("C")).toEqual(["a", "$C"])
+    expect(v.get("C")).toEqual(["a", "ab", "$C"])
     expect(v.get("M")).toEqual(["$M"])
   })
 })
@@ -83,8 +83,9 @@ describe("substitute", () => {
     expect(substitute("$A$A", many).length).toBeLessThanOrEqual(MAX_VARIANTS)
   })
 
-  test("command substitutions and positionals are not names", () => {
-    expect(substitute("$(...)/$1", new Map([["1", ["x"]]]))).toEqual(["$(...)/$1"])
+  test("a script's arguments are names, a command substitution is not", () => {
+    expect(substitute("$(...)/$1", new Map([["1", ["x"]]]))).toEqual(["$(...)/x"])
+    expect(substitute("$(...)/$1", new Map())).toEqual(["$(...)/$1"])
     expect(hasPlaceholder("$(...)/x")).toBe(true)
     expect(hasPlaceholder("/tmp/x")).toBe(false)
   })

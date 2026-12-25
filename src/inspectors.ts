@@ -17,6 +17,7 @@ import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { landingsIn, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { expandTilde } from "./config.ts"
+import { commandVariants, possibleValues, substitute } from "./values.ts"
 import { existsSync, lstatSync } from "fs"
 
 export type Inspector = (cmdInfo: CommandInfo, ctx: EvalContext) => EvalResult
@@ -68,7 +69,7 @@ function touches(name: string, path: string, operation: "read" | "write", ctx: E
 /** The command a wrapper runs, reading the wrapper's own input. */
 export function named(words: string[], assigns: CommandInfo["assigns"], outer: CommandInfo): CommandInfo {
   const name = words[0]!.split("/").pop()!
-  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }) }
+  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }), ...(outer.fetched && { fetched: true }), ...(outer.pipedText !== undefined && { pipedText: outer.pipedText }) }
 }
 
 /** Severity order: a hard stop, a judgment call, an unknown command, a nudge, an allow. */
@@ -76,12 +77,15 @@ const RANK = (r: EvalResult): number => (r.decision === "prompt" ? (r.hard ? 4 :
 const worst = (results: EvalResult[], otherwise: EvalResult): EvalResult => results.reduce((a, b) => (RANK(b) > RANK(a) ? b : a), otherwise)
 
 /** A script inside a command (bash -c, eval, git rebase --exec), judged by every rule the line itself gets; null when it does not parse. */
-function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalResult | null {
+function judgeScript(script: string, ctx: EvalContext, safe: EvalResult, args: string[] = []): EvalResult | null {
+  // Scripts inside scripts, each with many values, could outlast the hook's time limit, and then the line would run unjudged.
+  if (--ctx.scripts.left < 0) return { decision: "prompt", reason: "too many scripts in one line", message: "This line holds more scripts than hall-pass can read", hard: true }
   const proc = Bun.spawnSync([ctx.shfmtBin, "-ln", "bash", "--tojson"], { stdin: Buffer.from(script) })
   if (proc.exitCode !== 0) return null
   let ast: unknown
   try { ast = readAst(proc.stdout.toString()) } catch { return null }
   const commands = extractCommandInfos(ast)
+  const values = possibleValues(ast, { args })
   const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script), commands)
   inner.allWorked = ctx.allWorked && stopsAtFailure(ast)
   const results: EvalResult[] = []
@@ -89,8 +93,8 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   if (maySetEnv(script, commands, assigns)) ctx.startupFile.maySet = true
   if (hidesCommand(ast, script, assigns)) results.push({ decision: "pass", reason: "unknown: a command hidden in a pattern or an index" })
   for (const redirect of extractRedirects(ast).filter((r) => !r.kind)) {
-    const decision = checkNamedFiles(redirect.path, redirect.op, ctx.config, inner.scope)
-    if (!decision.allowed) results.push({ decision: "prompt", reason: `redirect-blocked: ${decision.reason}`, message: `Redirect targets ${decision.reason}`, hard: true })
+    const decision = [redirect.path, ...substitute(redirect.path, values)].map((path) => checkNamedFiles(path, redirect.op, ctx.config, inner.scope)).find((d) => !d.allowed)
+    if (decision) results.push({ decision: "prompt", reason: `redirect-blocked: ${decision.reason}`, message: `Redirect targets ${decision.reason}`, hard: true })
   }
   for (const target of extractPipeTargets(ast)) {
     if (PIPE_SHELLS.has(target.name) && !ignoresPipedInput(target, inner.scope)) results.push({ decision: "prompt", reason: `pipe to ${target.name}`, message: `Piping into "${target.name}" executes arbitrary piped content as code`, hard: true })
@@ -101,7 +105,10 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult): EvalRe
   for (const command of commands) {
     const before = ctx.ranInside.length
     results.push(inner.evaluate(command))
-    inner.earlier = [...inner.earlier, [command.args], ...ranBeside(ctx.ranInside.slice(before), [command.args])]
+    // As on the line itself (decide.ts), a value a variable could hold only adds a hard stop.
+    const variants = commandVariants(command, values)
+    results.push(...variants.map((variant) => inner.evaluate(variant)).filter((r) => r.decision === "prompt" && r.hard))
+    inner.earlier = [...inner.earlier, [command.args, ...variants.map((v) => v.args)], ...ranBeside(ctx.ranInside.slice(before), [command.args])]
   }
   return worst(results, safe)
 }
@@ -437,8 +444,18 @@ export const INSPECTORS: Record<string, Inspector> = {
     if (name === "kill") {
       return prompt("xargs kill: kills the processes piped in", `"xargs kill" stops whichever processes the input names, usually found by a pattern`)
     }
-    const subCmd: CommandInfo = { name, args: [name, ...subArgs.slice(1)], assigns: [] }
-    return ctx.evaluate(subCmd)
+    const run = (words: string[]) => ctx.evaluate({ ...named([command[0]!, ...words.slice(1)], [], { name, args: [], assigns: [] }), ...(cmdInfo.fetched && { fetched: true as const }) })
+    // `echo ~/.ssh/id_rsa | xargs cat` spells its input out: a hard stop on those words counts.
+    const text = cmdInfo.pipedText ?? cmdInfo.stdin
+    const inputs = text === undefined ? [] : [text.split(/\s+/).filter(Boolean), ...(subArgs.at(-1) === XARGS_INPUT ? [] : text.split("\n").map((line) => [line.trim()]))]
+    const spelled = inputs.map((words) => run(subArgs.flatMap((a) => (a === XARGS_INPUT ? words : [a.split(XARGS_INPUT).join(words[0] ?? "")]))))
+    return spelled.find((r) => r.decision === "prompt" && r.hard) ?? run(subArgs)
+  },
+
+  // What trap runs later is judged now; without a hard stop in it, trap stays a command hall-pass does not know.
+  trap: (cmdInfo, ctx) => {
+    const judged = judgeScript(cmdInfo.args.find((a, i) => i > 0 && a !== "--") ?? "", ctx, allow("trap: safe"))
+    return judged?.decision === "prompt" && judged.hard ? judged : { decision: "pass", reason: "unknown: trap" }
   },
 
   source: () => {
@@ -480,7 +497,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     // exec [-cl] [-a name] command [args...]
     for (let i = 1; i < args.length; i++) {
       const arg = args[i]!
-      if (arg === "-c" || arg === "-l" || arg === "-cl" || arg === "-lc") continue
+      if (["-c", "-l", "-cl", "-lc", "--"].includes(arg)) continue
       if (arg === "-a") { i++; continue }
       // First non-flag arg is the command to run
       const subArgs = args.slice(i)
@@ -493,6 +510,8 @@ export const INSPECTORS: Record<string, Inspector> = {
   sh: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
   bash: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
   zsh: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
+  dash: (cmdInfo, ctx) => otherShell(cmdInfo, ctx),
+  ksh: (cmdInfo, ctx) => otherShell(cmdInfo, ctx),
 
   env: (cmdInfo, ctx) => {
     const args = cmdInfo.args
@@ -606,7 +625,9 @@ export const INSPECTORS: Record<string, Inspector> = {
           subArgs.push(args[j]!)
         }
         if (subArgs.length === 0) { results.push(prompt("find: empty -exec", `"find -exec" with no command specified`)); continue }
-        const subCmd: CommandInfo = { name: subArgs[0]!, args: subArgs, assigns: [] }
+        // find pastes each name into a shell's script, as xargs does.
+        const pastes = PIPE_SHELLS.has(subArgs[0]!.split("/").pop()!)
+        const subCmd = named(pastes ? subArgs.map((a) => a.split("{}").join(XARGS_INPUT)) : subArgs, [], { name: "find", args: [], assigns: [] })
         // -execdir runs the command in each match's directory: a relative path has no one place.
         const runner = arg.endsWith("dir") ? ctx.within({ ...ctx.scope, places: null }) : ctx
         results.push(runner.evaluate(subCmd))
@@ -822,13 +843,15 @@ export const INSPECTORS: Record<string, Inspector> = {
       }
       // Outside strings and patterns, one `|` pipes to a command.
       if (/print/.test(arg) && /(?:^|[^|])\|(?!\|)&?\s*(?:""|[A-Za-z_])/.test(arg.replace(/"(?:[^"\\]|\\.)*"/g, '""').replace(/(^|[~(,;{&|!\s])\/(?:[^/\\\n]|\\.)+\//g, "$1 "))) return prompt("awk: pipe to a command", "awk script pipes its output to a command")
-      if (arg.includes("| getline") || arg.includes("|getline")) return prompt("awk: getline", "awk script uses getline which can execute commands")
+      if (/\|&?\s*getline/.test(arg)) return prompt("awk: getline", "awk script uses getline which can execute commands")
     }
     return allow("awk: safe")
   },
 
-  kill: (cmdInfo) => {
+  kill: (cmdInfo, ctx) => {
     const args = cmdInfo.args
+    // `kill $(pgrep node)` is `pkill node`; `kill $(cat app.pid)` names its own.
+    if (args.some((a) => a.includes("$(...)")) && ctx.pipelineCommands.some((c) => c.name === "pgrep" || c.name === "pidof")) return killByPattern(cmdInfo)
     // kill [-signal] pid...
     let signalSeen = false
     for (let i = 1; i < args.length; i++) {
@@ -877,6 +900,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     // ~/.ssh/known_hosts when no file is named.
     const reads = (options.has("l") || options.has("F")) && [...options].every((o) => "lFfvE".includes(o))
     if ((options.has("R") || options.has("H")) && !options.has("f")) paths.push("~/.ssh/known_hosts")
+    // With nothing named it asks for the file, and an answer from the line takes ~/.ssh.
+    if (paths.length === 0 && (cmdInfo.stdinFromPipe || cmdInfo.stdin !== undefined) && [...options].every((o) => "tbCNqaovm".includes(o))) paths.push("~/.ssh/id_ed25519")
     for (const path of paths) {
       if (ctx.strictPlaceholders && path.includes("$")) {
         return { decision: "prompt", reason: `ssh-keygen: key path held in a variable`, message: `"ssh-keygen" key file is held in a variable hall-pass cannot read (${path})`, unreadable: true }
@@ -908,8 +933,16 @@ export const INSPECTORS: Record<string, Inspector> = {
     return allow("chmod: safe")
   },
 
-  docker: (cmdInfo) => {
+  "docker-compose": (cmdInfo, ctx) => ctx.evaluate({ ...named(["docker", "compose", ...cmdInfo.args.slice(1)], cmdInfo.assigns, cmdInfo) }),
+
+  docker: (cmdInfo, ctx) => {
     const args = cmdInfo.args
+    // A database client in a container changes the same data as one outside it.
+    for (const words of commandsInContainer(args)) {
+      if (words.length === 1 || !ctx.dbClients.has(words[0]!.split("/").pop()!)) continue
+      const judged = ctx.evaluate(named(words, [], cmdInfo))
+      if (judged.decision === "prompt") return judged
+    }
     if (args.length < 2) return allow("docker: no subcommand")
     const subcmd = args[1]!
 
@@ -1190,6 +1223,8 @@ export const INSPECTORS: Record<string, Inspector> = {
       }
       return allow("railway: variables")
     }
+    const removes = ["environment", "volume", "domain", "service"].includes(subcmd) && args.slice(subcmdIdx + 1).find((a) => /^(?:delete|remove|rm)$/.test(a))
+    if (removes) return prompt(`railway: ${subcmd} ${removes}`, `"railway ${subcmd} ${removes}" deletes part of a deployment`)
     if (safeCmds.has(subcmd)) return allow(`railway: ${subcmd}`)
 
     // `railway run` proxies another command — evaluate the inner command
@@ -1265,6 +1300,8 @@ export const INSPECTORS: Record<string, Inspector> = {
     // configure: list/get are read-only; set/import/sso modify config
     if (service === "configure") {
       const safeConfigure = new Set(["list", "list-profiles", "get"])
+      // The same key `cat ~/.aws/credentials` stops for.
+      if (verb === "get" && /secret_access_key|session_token/.test(args[i + 2] ?? "")) return { ...prompt("aws configure: get a secret", `"aws configure get ${args[i + 2]}" prints a secret`), hard: true } as EvalResult
       if (safeConfigure.has(verb)) return allow(`aws configure: ${verb}`)
       return prompt(`aws configure: ${verb}`, `"aws configure ${verb}" modifies AWS CLI config`)
     }
@@ -1521,7 +1558,8 @@ export const INSPECTORS: Record<string, Inspector> = {
       // Value-taking global flags — skip the value so it can't look like a verb.
       if (arg === "--project" || arg === "--account" || arg === "--format" ||
           arg === "--configuration" || arg === "--zone" || arg === "--region" ||
-          arg === "--filter" || arg === "--impersonate-service-account") {
+          arg === "--filter" || arg === "--impersonate-service-account" || arg === "--verbosity" ||
+          arg === "--billing-project" || arg === "--flatten" || arg === "--access-token-file" || arg === "--flags-file") {
         i++
         continue
       }
@@ -1747,7 +1785,7 @@ function readsProgramFromStdin(args: string[], spec: InlineCodeSpec): boolean {
 
     // Everything after `--` is the script operand and its arguments.
     if (arg === "--") return i + 1 >= args.length
-    if (arg === "-") return true            // explicit "read the program from stdin"
+    if (arg === "-" || arg === "/dev/stdin" || arg === "/dev/fd/0") return true   // explicit "read the program from stdin"
     if (!arg.startsWith("-")) return false  // a script file to run
     if (arg.startsWith("--")) continue
 
@@ -1792,6 +1830,8 @@ function readsProgramFromStdin(args: string[], spec: InlineCodeSpec): boolean {
  * fallback on perl/node.
  */
 function runsStdinProgram(cmdInfo: CommandInfo, spec: InlineCodeSpec): boolean {
+  // `python3 <(curl …)` runs what the command prints, as a pipe into it does.
+  if (cmdInfo.args.find((a, i) => i > 0 && !a.startsWith("-"))?.startsWith("<(")) return true
   return cmdInfo.stdinFromPipe === true && readsProgramFromStdin(cmdInfo.args, spec)
 }
 
@@ -1894,8 +1934,9 @@ function parseSedArgs(args: string[]): SedParse {
   // BSD sed requires a separate backup-suffix argument after a bare `-i`;
   // GNU sed attaches it. When `-i` stood alone, the first positional may be
   // that suffix rather than the script.
-  const bareI = args.some((a, idx) => idx > 0 && /^-[iI]$/.test(a))
-  if (bareI && positionals.length > 0) {
+  // It is only ever the next word: in `sed -i -e s/a/b/ .env` the file is .env.
+  const bareI = args.findIndex((a, idx) => idx > 0 && /^-[iI]$/.test(a))
+  if (bareI > 0 && positionals.length > 0 && args[bareI + 1] === positionals[0]) {
     const first = positionals[0]!
     // The BSD form in practice is `sed -i '' ...` (empty suffix) or `-i .bak`.
     if (first === "" || (first.startsWith(".") && !first.includes("/"))) {
@@ -2016,6 +2057,14 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   if (onlyChecksSyntax(cmdInfo.args)) return allow(`${shell}: syntax check`)
 
   const run = readShellOptions(cmdInfo.args)
+  // A script a command writes: `bash -c "$(curl …)"`, `bash <(curl …)`, `curl … | xargs bash -c`.
+  const written = run === "unclear" ? "" : ("file" in run ? run.file : run.script) ?? ""
+  if (cmdInfo.fetched && /^(?:\$\(\.\.\.\)|<\(|\$<xargs)/.test(written)) return { decision: "prompt", reason: `pipe to ${shell}`, message: `"${shell}" runs what a download sends as code`, hard: true }
+  // `bash <<'EOF'` runs the text below it, as -c runs its string; beside a script file that text is input.
+  if (cmdInfo.stdin !== undefined && written === "") {
+    const judged = judgeScript(cmdInfo.stdin, ctx, asks)
+    if (judged?.decision === "prompt" && judged.hard) return judged
+  }
   if (run === "unclear") {
     // Any word could be the script, so a hard stop in one of them counts.
     for (const word of cmdInfo.args.slice(1)) {
@@ -2034,11 +2083,35 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
     return asks
   }
 
-  return judgeInlineScript(shell, run.script, ctx)
+  return judgeInlineScript(shell, run.script, ctx, cmdInfo.args.slice(cmdInfo.args.indexOf(run.script) + 1))
+}
+
+/** dash and ksh quote differently from bash, whose grammar the script is read by: a hard stop in it counts, and nothing in it is allowed. */
+function otherShell(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
+  const judged = shellInspector(cmdInfo, ctx)
+  return judged.decision === "prompt" ? judged : unknown(cmdInfo.name)
+}
+
+/** Options of docker's exec and run before the container or image, in the spellings whose value is known to be the next word, or to be none. */
+const DOCKER_SWITCH = /^(?:-[itdT]+|--(?:rm|init|interactive|tty|detach|no-deps)|--(?!entrypoint)[a-z-]+=.*)$/
+const DOCKER_VALUE = /^(?:-[uewpv]|--(?:user|env|env-file|workdir|publish|volume|mount|name|hostname|network|network-alias|platform|restart|label|memory|cpus))$/
+
+/** The commands `docker exec` or `docker run` may start in a container: from each word on that is not surely a name or an option's value. */
+function commandsInContainer(args: string[]): string[][] {
+  const verb = args.findIndex((a, i) => i > 0 && /^(?:exec|run)$/.test(a))
+  if (verb < 0) return []
+  let at = verb + 1
+  const names = new Set<number>()
+  while (DOCKER_SWITCH.test(args[at] ?? "") || DOCKER_VALUE.test(args[at] ?? "")) {
+    if (DOCKER_VALUE.test(args[at]!)) names.add(++at)
+    at++
+  }
+  if (!args[at]?.startsWith("-")) names.add(at)
+  return args.flatMap((arg, i) => (i > verb && !names.has(i) ? [[arg.replace(/^--entrypoint=/, ""), ...args.slice(i + 1)]] : []))
 }
 
 /** The answer for the commands of a shell's inline script. */
-function judgeInlineScript(shell: string, script: string, ctx: EvalContext): EvalResult {
+function judgeInlineScript(shell: string, script: string, ctx: EvalContext, args: string[] = []): EvalResult {
   if (!script) {
     return prompt(`${shell}: -c with empty script`, `"${shell} -c" with empty script`)
   }
@@ -2050,5 +2123,5 @@ function judgeInlineScript(shell: string, script: string, ctx: EvalContext): Eva
     return prompt(`${shell}: xargs input in the script`, `"xargs" pastes its input into the "${shell} -c" script, where it runs as code`)
   }
 
-  return judgeScript(script, ctx, allow(`${shell} -c: all commands safe`)) ?? prompt(`${shell}: -c script parse failed`, `Could not parse inline "${shell} -c" script`)
+  return judgeScript(script, ctx, allow(`${shell} -c: all commands safe`), args) ?? prompt(`${shell}: -c script parse failed`, `Could not parse inline "${shell} -c" script`)
 }

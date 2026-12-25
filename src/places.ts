@@ -21,10 +21,10 @@
  * after a failed cd, so the starting directory drops out.
  */
 
-import { basename, dirname, isAbsolute, join, resolve } from "path"
-import { realpathSync } from "fs"
+import { isAbsolute, resolve } from "path"
 import { BINARY, extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
+import { realPath } from "./repo.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { scanWriters, writesUnnamed } from "./vars.ts"
 
@@ -33,6 +33,8 @@ export interface Scope {
   places: string[] | null
   /** True when `$TMPDIR` is the hook's own TMPDIR: nothing in the script, or around it, can have set it. */
   tmpdirTrusted: boolean
+  /** Folders the line may have moved to when `places` cannot say: only for adding a stop, never for allowing. */
+  perhaps?: string[]
   /** True when nothing in the script, or around it, can have set the program `man` pages with (MANPAGER, PAGER), other than to `cat`. */
   pagerTrusted: boolean
   /** True when nothing in the script, or around it, mentions IFS other than in front of `read`: an unquoted value then splits at spaces and nowhere else. */
@@ -68,14 +70,6 @@ export function landingsIn(raw: string, scope: Scope): string[] | null {
   return landings?.flatMap((landing) => [landing, realPath(landing)]) ?? null
 }
 
-/** The path with the symlinks of whatever part of it exists followed. */
-function realPath(path: string): string {
-  try { return realpathSync(path) } catch {
-    const parent = dirname(path)
-    return parent === path ? path : join(realPath(parent), basename(path))
-  }
-}
-
 type Node = Record<string, unknown>
 
 /**
@@ -86,6 +80,7 @@ type Node = Record<string, unknown>
 export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
   return {
     places: placesOf(outer.places, ast, commands),
+    perhaps: foldersReached(outer.places ?? outer.perhaps, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
@@ -119,7 +114,21 @@ function placesOf(start: string[] | null, ast: unknown, commands: CommandInfo[])
   return [...new Set([...base, ...targets])]
 }
 
-const DIR_CHANGERS = new Set(["cd", "pushd", "popd"])
+/** Every folder the script's `cd`s could lead to, relative ones included, from `start`. */
+function foldersReached(start: string[] | undefined, commands: CommandInfo[]): string[] | undefined {
+  let reached = start
+  for (const cmd of commands) {
+    const { name, args } = unwrapCommand(cmd)
+    const to = MOVES_TO.test(name) ? args.slice(1).find((a) => !a.startsWith("-")) : undefined
+    if (to === undefined || !reached || /[*?\[\]{}$`]/.test(to)) continue
+    reached = [...new Set([...reached, ...reached.map((from) => resolve(from, expandTilde(to)))])].slice(0, 64)
+  }
+  return reached
+}
+
+/** `chdir` is zsh's own word for cd. */
+const MOVES_TO = /^(?:cd|chdir|pushd)$/
+const DIR_CHANGERS = new Set(["cd", "chdir", "pushd", "popd"])
 
 /** Options of cd and pushd that still take the directory operand as given. */
 const PLAIN_CD_OPTIONS = /^-[LPe@]+$/
@@ -175,7 +184,7 @@ function leadsWithCd(ast: unknown): boolean {
   // `! cd` goes on when the cd failed, and a `$(…)` before the cd or in it runs where the line started.
   if (cmd?.Type !== "CallExpr" || !isPlain(chain[at]!) || substitutions([...stmts.slice(0, -1), ...chain.slice(0, at + 1)]).length > 0) return false
   const first = ((cmd.Args as Node[] | undefined)?.[0]?.Parts as Node[] | undefined)?.[0]
-  return first?.Type === "Lit" && (first.Value === "cd" || first.Value === "pushd")
+  return first?.Type === "Lit" && MOVES_TO.test(String(first.Value))
 }
 
 const isPlain = (stmt: Node): boolean => !stmt.Negated && !stmt.Background && !stmt.Coprocess

@@ -17,7 +17,7 @@
  */
 
 import { homedir } from "os"
-import { extractWordValue, PARAM_OP } from "./parser.ts"
+import { extractWordValue, PARAM_OP, readDeclaration, type CommandInfo } from "./parser.ts"
 import { LANDING_EVAL_WRITES } from "./metamax-scripts.ts"
 
 /** Candidate values per variable name. A candidate that still holds a `$` is (partly) unknown. */
@@ -29,7 +29,7 @@ export const MAX_VARIANTS = 512
 /** How deep a value that mentions another variable is expanded. */
 const MAX_DEPTH = 4
 
-const NAME_TOKEN = /\$([A-Za-z_][A-Za-z0-9_]*)/g
+const NAME_TOKEN = /\$([A-Za-z_][A-Za-z0-9_]*|[0-9@*])/g
 
 /** Stands for "a value the line cannot pin down" while values are collected; rendered as `$NAME`. */
 const UNKNOWN = "\0unknown"
@@ -47,7 +47,7 @@ const VAR_WRITERS = new Set(["read", "mapfile", "readarray", "getopts"])
  * evals (`landingEvals`, metamax-scripts.ts) gives the six names it writes a
  * value the line cannot pin down.
  */
-export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: string } = {}, landingEvals: ReadonlySet<object> = new Set()): PossibleValues {
+export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: string; args?: string[] } = {}, landingEvals: ReadonlySet<object> = new Set()): PossibleValues {
   const raw = new Map<string, string[]>()
   const add = (name: string | undefined, value: string) => {
     if (!name) return
@@ -62,15 +62,27 @@ export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: stri
   if (home) add("HOME", home)
   if (tmpdir) add("TMPDIR", tmpdir.replace(/\/+$/, ""))
   else unknown("TMPDIR")
+  // A script's own arguments, its name first: `bash -c 'cat "$1"' _ <file>`.
+  for (const [i, arg] of (env.args ?? []).entries()) for (const name of i === 0 ? ["0"] : [String(i), "@", "*"]) add(name, arg)
 
   walk(ast, (n) => {
     // NAME=value, as a statement, a prefix, or under export/declare/local.
     const name = (n.Name as Record<string, unknown> | undefined)?.Value as string | undefined
     // shfmt's Assign node is the one node with a Name and no Type.
     if (name && n.Type === undefined) {
-      if (n.Append || n.Array || n.Index) unknown(name)
+      if (n.Append || n.Array || n.Index) {
+        // `E=.e; E+=nv`: each value so far with this one after it, or none of them.
+        const more = n.Append && n.Value ? extractWordValue(n.Value as Record<string, unknown>) ?? "" : ""
+        if (more) for (const v of [...raw.get(name) ?? []].slice(0, MAX_VARIANTS)) if (v !== UNKNOWN) add(name, v + more)
+        unknown(name)
+      }
       else if (n.Value) add(name, extractWordValue(n.Value as Record<string, unknown>) ?? "")
       else if (!n.Naked) add(name, "")
+    }
+
+    // `export "B=main"` is one quoted word, with no name of its own in the tree.
+    if (!name && n.Type === undefined && n.Value && typeof n.Value === "object") {
+      for (const set of readDeclaration(extractWordValue(n.Value as Record<string, unknown>) ?? "")) add(set.name, set.value)
     }
 
     // for NAME in items; a bare `for NAME` iterates over "$@".
@@ -96,7 +108,9 @@ export function possibleValues(ast: unknown, env: { home?: string; tmpdir?: stri
     if (n.Type === "CallExpr" && Array.isArray(n.Args)) {
       const words = (n.Args as Array<Record<string, unknown>>).map((w) => extractWordValue(w) ?? "")
       const cmd = words[0]
-      if (cmd && VAR_WRITERS.has(cmd)) {
+      if (cmd && /^(?:export|declare|typeset|readonly|local)$/.test(cmd)) {
+        for (const set of words.slice(1).flatMap(readDeclaration)) add(set.name, set.value)
+      } else if (cmd && VAR_WRITERS.has(cmd)) {
         for (const w of words.slice(1)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(w)) unknown(w)
       } else if (cmd === "printf") {
         const i = words.indexOf("-v")
@@ -172,6 +186,32 @@ function expandWith(word: string, lookup: (name: string) => string[] | undefined
   const tail = word.slice(last)
   const words = [...new Set(results.map((r) => r + tail))]
   return cut ? [...words, word] : words
+}
+
+/** The command with its variables replaced by candidate values; empty when none of its words change. */
+export function commandVariants(cmdInfo: CommandInfo, values: PossibleValues): CommandInfo[] {
+  // The first word as written, folder included, so a variant still knows
+  // `$METAMAX_HOME/scripts/heavy-run.sh` for the wrapper it is (wrappers.ts).
+  const words = cmdInfo.path === undefined ? cmdInfo.args : [cmdInfo.path, ...cmdInfo.args.slice(1)]
+  const options = words.map((arg) => substitute(arg, values))
+  if (options.every((o, i) => o.length === 1 && o[0] === words[i])) return []
+
+  let combos: string[][] = [[]]
+  for (const opts of options) {
+    const next: string[][] = []
+    for (const combo of combos) {
+      for (const o of opts) {
+        if (next.length >= MAX_VARIANTS) break
+        next.push([...combo, o])
+      }
+    }
+    combos = next
+  }
+  return combos.map((args) => {
+    const name = args[0]!.split("/").pop()!
+    const { path: _written, ...rest } = cmdInfo
+    return { ...rest, name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }) }
+  })
 }
 
 function walk(node: unknown, visit: (n: Record<string, unknown>) => void): void {

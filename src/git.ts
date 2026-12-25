@@ -170,6 +170,8 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
       // -C chains relative to the previous one, like git itself. A placeholder
       // ($DIR) means the directory cannot be known.
       dir = dir === undefined || value === undefined || value.includes("$") ? undefined : resolve(dir, value)
+    } else if (arg === "--namespace" || arg === "--attr-source" || arg === "--super-prefix") {
+      remaining.splice(0, 2)
     } else if (arg === "--git-dir" || arg === "--work-tree") {
       remaining.shift() // the flag
       remaining.shift() // its value
@@ -361,6 +363,9 @@ function checkKnownSettings(
     return unsafe(`git: destructive subcommand ${subcommand}`, messages[subcommand] ?? `git ${subcommand} is destructive`)
   }
 
+  const forced = forcedForm(subcommand, flags, rest)
+  if (forced) return unsafe(`git: ${subcommand} ${forced.form}`, forced.message)
+
   // git config — safe for reads, dangerous for writes that set executable values
   if (subcommand === "config") {
     // git config --get, --list, --get-regexp, etc. = safe reads
@@ -493,6 +498,22 @@ function checkKnownSettings(
 
   // Unknown subcommand — prompt
   return unsafe(`git: unknown subcommand ${subcommand}`, `Unknown git subcommand "${subcommand}"`)
+}
+
+/** A form of a safe subcommand that drops work, in the spellings DESTRUCTIVE_FLAGS does not list: joined letters, short names, a forced refspec. */
+function forcedForm(subcommand: string, flags: string[], rest: string[]): { form: string; message: string } | undefined {
+  const letters = (wanted: RegExp) => flags.find((f) => /^-[a-zA-Z]+$/.test(f) && wanted.test(f))
+  const named = (...names: string[]) => flags.find((f) => names.includes(f))
+  const forms: Record<string, () => [string | undefined, string]> = {
+    branch: () => [letters(/[DfMC]/), "Force-overwrites or force-deletes a branch"],
+    checkout: () => [letters(/[fB]/) ?? named("--force") ?? rest.find((r) => /^:\/?$|^:\(top\)$/.test(r)), "Discards changes or moves a branch off its commits"],
+    switch: () => [letters(/[fC]/) ?? named("--force", "--discard-changes", "--force-create"), "Discards changes or moves a branch off its commits"],
+    restore: () => [rest.find((r) => /^:\/?$|^:\(top\)$/.test(r)), "git restore discards all unstaged changes"],
+    worktree: () => [rest[0] === "remove" ? letters(/f/) ?? named("--force") : undefined, "Removes a worktree with the uncommitted work in it"],
+    fetch: () => [rest.slice(1).find((r) => (letters(/f/) ?? named("--force") ? /^\+?[^:]+:(?!refs\/(?:remotes|tags)\/)./ : /^\+[^:]+:(?!refs\/(?:remotes|tags)\/)./).test(r)), "Moves a local branch off its commits"],
+  }
+  const [form, message] = forms[subcommand]?.() ?? []
+  return form && message ? { form, message } : undefined
 }
 
 /** The option of a safe subcommand that names a program to run or a setting that does; undefined when there is none. */

@@ -24,7 +24,7 @@
  */
 
 import type { HallPassConfig } from "./config.ts"
-import { checkFilePath } from "./paths.ts"
+import { checkWithLinks } from "./paths.ts"
 import { detectSecret } from "./secrets.ts"
 
 export interface PatchFile {
@@ -100,7 +100,7 @@ export function checkPatch(files: PatchFile[], config: HallPassConfig): PatchChe
     const op = file.op === "delete" ? "delete" : "write"
     const targets = file.movedTo ? [file.path, file.movedTo] : [file.path]
     for (const target of targets) {
-      const decision = checkFilePath(target, op, config)
+      const decision = checkWithLinks(target, op, config)
       if (!decision.allowed) {
         return { ok: false, reason: `path-blocked: ${decision.reason}`, message: `Patch targets ${target}, which ${decision.reason}`, files }
       }

@@ -22,7 +22,21 @@ type FlagSkipper = (rest: string[]) => number | null
 
 const TRANSPARENT_WRAPPERS = new Map<string, FlagSkipper>([
   // nohup has no flags — first arg is the command
-  ["nohup", () => 0],
+  ["nohup", (rest) => (rest[0] === "--" ? 1 : 0)],
+
+  // caffeinate [-dimsu] [-t seconds] [-w pid] command
+  ["caffeinate", (rest) => {
+    let i = 0
+    while (rest[i]?.startsWith("-")) i += /^-[a-z]*[tw]$/.test(rest[i]!) ? 2 : 1
+    return i < rest.length ? i : null
+  }],
+
+  // arch -arm64 command; `arch` alone prints the machine's own
+  ["arch", (rest) => {
+    let i = 0
+    while (rest[i]?.startsWith("-")) i += /^-(?:arch|d|e)$/.test(rest[i]!) ? 2 : 1
+    return i < rest.length ? i : null
+  }],
 
   // nice [-n adjustment] command
   ["nice", (rest) => {

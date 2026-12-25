@@ -30,6 +30,7 @@ const SECRET_PATTERNS: { type: string; pattern: RegExp }[] = [
   { type: "PEM private key", pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
   // Generic "Bearer" tokens in headers (common in curl commands)
   { type: "Bearer token", pattern: /Bearer\s+[0-9a-zA-Z_.-]{20,}/ },
+  { type: "Bearer token", pattern: /authorization['"]?\s*[:=]\s*['"]?bearer\s+[\w.-]{20,}/i },
 ]
 
 /**

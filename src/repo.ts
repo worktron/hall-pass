@@ -13,14 +13,34 @@
  * them, never on the hot path of a plain `git status`.
  */
 
-import { readFileSync, realpathSync } from "fs"
-import { join } from "path"
+import { readFileSync, readlinkSync, realpathSync } from "fs"
+import { basename, dirname, join, resolve } from "path"
 import { tmpdir } from "os"
+
+/**
+ * Where a path leads, links followed, though its last parts may not be there
+ * yet: a new file in a linked folder, or a link to a file nobody has made,
+ * which a write to it makes.
+ */
+export function realPath(path: string, links = 40): string {
+  try { return realpathSync(path) } catch {
+    const parent = dirname(path)
+    if (parent === path) return path
+    const here = join(realPath(parent, links), basename(path))
+    try { return links > 0 ? realPath(resolve(dirname(here), readlinkSync(here)), links - 1) : here } catch { return here }
+  }
+}
+
+/**
+ * A folder's own git settings can name a program git starts even for a read,
+ * and a cloned repository can carry a folder with such settings in it.
+ */
+const TRUST_NOTHING = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.bareRepository=explicit"]
 
 /** Run a read-only git query in `dir`; null on any failure or empty output. */
 export function gitQuery(dir: string, args: string[]): string | null {
   try {
-    const result = Bun.spawnSync(["git", "-C", dir, ...args], {
+    const result = Bun.spawnSync(["git", ...TRUST_NOTHING, "-C", dir, ...args], {
       stdout: "pipe",
       stderr: "ignore",
       stdin: "ignore",
