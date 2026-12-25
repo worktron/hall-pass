@@ -939,9 +939,9 @@ export const INSPECTORS: Record<string, Inspector> = {
     const args = cmdInfo.args
     // A database client in a container changes the same data as one outside it.
     const client = commandInContainer(args)
-    if (client > 0 && ctx.dbClients.has(args[client]!.split("/").pop()!)) {
-      const judged = ctx.evaluate(named(args.slice(client), [], cmdInfo))
-      if (judged.decision === "prompt" && args[client + 1] !== undefined) return judged
+    if (client[0] && ctx.dbClients.has(client[0].split("/").pop()!)) {
+      const judged = ctx.evaluate(named(client, [], cmdInfo))
+      if (judged.decision === "prompt" && client.length > 1) return judged
     }
     if (args.length < 2) return allow("docker: no subcommand")
     const subcmd = args[1]!
@@ -2095,18 +2095,17 @@ function otherShell(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
 /** Options of docker's exec and run that take no value. */
 const DOCKER_SWITCH = /^(?:-[itdPTq]+|--(?:rm|init|interactive|tty|no-tty|detach|privileged|read-only|publish-all|no-deps|no-healthcheck|oom-kill-disable|sig-proxy|service-ports|use-aliases|build|quiet|quiet-pull|remove-orphans|disable-content-trust))$/
 
-/** Where the command `docker exec` or `docker run` starts in a container sits: the word after the container or image, or the entry point; -1 when there is none. */
-function commandInContainer(args: string[]): number {
-  let named = false
+/** The command `docker exec` or `docker run` starts in a container: the words after the container or image, or from the entry point on. */
+function commandInContainer(args: string[]): string[] {
   for (let i = args.findIndex((a, at) => at > 0 && /^(?:exec|run)$/.test(a)) + 1; i > 0 && i < args.length; i++) {
     const arg = args[i]!
-    if (!arg.startsWith("-")) {
-      if (named) return i
-      named = true
-    } else if (!named && arg === "--entrypoint") return i + 1
-    else if (!named && !DOCKER_SWITCH.test(arg) && !arg.includes("=")) i++
+    if (arg === "--") return args.slice(i + 2)
+    if (!arg.startsWith("-")) return args.slice(i + 1)
+    if (arg.startsWith("--entrypoint")) return [arg.split("=")[1] ?? "", ...args.slice(i + 1)].filter(Boolean)
+    // `-u root` and `-itu root` take the next word; `-uroot` and `--user=root` hold their value.
+    if (!DOCKER_SWITCH.test(arg) && /^(?:-[itdPTq]*[a-zA-Z]|--[^=]+)$/.test(arg)) i++
   }
-  return -1
+  return []
 }
 
 /** The answer for the commands of a shell's inline script. */
