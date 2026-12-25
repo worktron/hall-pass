@@ -190,26 +190,25 @@ function isWritten(name: string, args: string[], i: number): boolean {
 
 /** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
 function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolean {
-  return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[${\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[${\s]/.test(name))
+  return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
 }
 
 /**
  * Every file or folder a tar that packs could read, without saying which word
  * tells tar to move: each word, looked up from the line's folder and from every
  * word that could be an option's value, climbing as far as all its `..` could take it.
+ * Only when `sure` does a word's place, such as after `--exclude`, leave it out.
  */
-function packedFiles(args: string[], scope?: Scope): string[] {
-  const excused = packsOnlyNames(args) ? 4 : -1
+function packedFiles(args: string[], sure: boolean, scope?: Scope): string[] {
+  const excused = sure && packsOnlyNames(args) ? 4 : -1
   // Only after letters that take no value; anywhere else the archive counts as a name.
-  const isArchive = (i: number) => !args[i]!.includes("{") && (/^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!)))
-  // `-{C..C}` and `$(…)` may turn into options, so then any word may be a value.
-  const hidden = args.some((a) => /[{$]/.test(a))
+  const isArchive = (i: number) => sure && (/^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!)))
   const words = args.flatMap((arg, i) => {
     // `-C../x` and `--directory=../x` hold their word.
     const word = arg.startsWith("-") ? arg.match(/^(?:-[a-zA-Z]*?C|--[a-z-]+=)([^]+)$/)?.[1] : arg
-    if (i === 0 || !word || isArchive(i) || word.includes("$") || /^--(?:ex|in)clude\b/.test(arg) || /^--(?:ex|in)clude$/.test(args[i - 1]!)) return []
+    if (i === 0 || !word || isArchive(i) || word.includes("$") || /^--(?:ex|in)clude\b/.test(arg) || (sure && /^--(?:ex|in)clude$/.test(args[i - 1]!))) return []
     // An option's value follows it, and those of tar's dashless first word follow that word.
-    const value = hidden || arg.startsWith("-") || args[i - 1]!.startsWith("-") || (/^[a-zA-Z]+$/.test(args[1]!) && i <= args[1]!.length + 1)
+    const value = !sure || arg.startsWith("-") || args[i - 1]!.startsWith("-") || (/^[a-zA-Z]+$/.test(args[1]!) && i <= args[1]!.length + 1)
     return [{ word, value, tested: i !== excused, ups: word.split("/").filter((part) => part === "..").length }]
   })
   const ups = words.reduce((sum, w) => sum + w.ups, 0)
@@ -239,7 +238,9 @@ function uploadedWords(args: string[]): (i: number) => boolean {
  */
 export function checkEveryWord({ name, args: written }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
   // What a word means to tar depends on its place, so brace lists are split first, as the shell does.
+  // A quoted list stays whole and `$(…)` can be any number of words, so with either no place is sure.
   const args = name === "tar" ? written.flatMap(braces) : written
+  const sure = name !== "tar" || !written.some((w) => /[{$]/.test(w))
   const open: PathDecision = { allowed: true, reason: "" }
   if (NO_FILE_WORDS.has(name)) return open
   // git's words are branches and paths in the repository, but for a file it is told to write.
@@ -249,9 +250,9 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const uploads = name === "gh" ? uploadedWords(args) : null
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
-  const packs = name === "tar" && readsFolders(name, args)
-  const excused = packs && packsOnlyNames(args) ? 4 : -1
-  for (const file of packs ? packedFiles(args, scope) : []) {
+  const packs = name === "tar" && (readsFolders(name, args) || readsFolders(name, written))
+  const excused = packs && sure && packsOnlyNames(args) ? 4 : -1
+  for (const file of packs ? packedFiles(args, sure, scope) : []) {
     const decision = checkFilePath(file, "read", config)
     const held = decision.allowed ? protectedInside(file, config) : decision
     if (held) return held
@@ -259,14 +260,14 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
   for (const [i, word] of args.entries()) {
     if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
-    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
+    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || (sure && TEXT_OPTION.test(args[i - 1] ?? ""))) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
         const decision = checkFilePath(file, operation, config)
         if (!decision.allowed) return decision
-        const held = operation === "read" && i !== excused && readsFolders(name, args) ? protectedInside(file, config) : null
+        const held = operation === "read" && i !== excused && (packs || readsFolders(name, args)) ? protectedInside(file, config) : null
         if (held) return held
       }
     }
