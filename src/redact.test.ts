@@ -312,6 +312,21 @@ describe('redactSecrets: what the first review found', () => {
     expect(redactSecrets(`-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\n${run(B64, 64)}\n${run(B64, 64)}`)).toBe(REDACTED)
   })
 
+  test('the short last line of a cut-off private key is blanked, a command with arguments after it stays', () => {
+    const key = `-----BEGIN RSA PRIVATE KEY-----\n${run(B64, 64)}`
+    expect(redactSecrets(`${key}\n${run(B64, 12)}`)).toBe(REDACTED)
+    expect(redactSecrets(`echo '${key}\n${run(B64, 12)}'; ls`)).toBe("echo '[redacted]'; ls")
+    expect(redactSecrets(`${key}\n${run(B64, 12)}\nls ~/work`)).toBe('[redacted]\nls ~/work')
+    expect(redactSecrets(`echo ${key}\nls ~/work`)).toBe('echo [redacted]\nls ~/work')
+    for (const eol of ['\n    ', '\r\n', '\n\t']) {
+      const cut = ['-----BEGIN RSA PRIVATE KEY-----', run(B64, 64), run(B64, 12)].join(eol)
+      expect(redactSecrets(cut)).toBe(REDACTED)
+      expect(redactSecrets(`${cut}\n    ls ~/work`)).toBe('[redacted]\n    ls ~/work')
+    }
+    // A word alone reads the same as the end of a key, so it goes too.
+    expect(redactSecrets(`${key}\nls\npwd ~`)).toBe('[redacted]\npwd ~')
+  })
+
   // The hook runs these rules before it answers, and with no bound on a name's
   // length this text took a time cubic in it: minutes, past the hook's own limit.
   test('a long run of names, or of anything the rules look for, does not stall the hook', () => {
