@@ -119,8 +119,8 @@ const SHAPES: Array<[RegExp, string]> = [
   // separator, neither of which a key holds, and over the next line only while
   // that is key material, so a command that only prints the header does not
   // hide what follows it. A key's last line can be short: right after a full
-  // one, a line that is only that goes too.
-  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&\n]*(?:[ \t\r]*\n[ \t]*(?:[A-Za-z0-9+/=]{16,}|[A-Z][\w-]*:[^'"`;|&\n]*|)(?=\s|$|['"`;|&]))*(?:(?<=[A-Za-z0-9+/=]{16})[ \t\r]*\n[ \t]*[A-Za-z0-9+/=]{1,15}(?=[ \t\r]*(?:\n|$|['"`;|&])))?)/g, REDACTED],
+  // one, a line that is only that goes too, even where it is a word (`ls`).
+  [/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[^'"`;|&\n]*(?:[ \t\r]*\n[ \t]*(?![ \t])(?:[A-Za-z0-9+/=]{16,}|[A-Z][\w-]*:[^'"`;|&\n]*|)(?=\s|$|['"`;|&]))*(?:(?<=[A-Za-z0-9+/=]{16})[ \t\r]*\n[ \t]*[A-Za-z0-9+/=]{1,15}(?=[ \t\r]*(?:\n|$|['"`;|&])))?)/g, REDACTED],
   [new RegExp(`${START}(?:${PREFIXES.join('|')})${TAIL}`, 'g'), REDACTED],
   // Every other `sk-` key: OpenAI's older ones, 48 letters and digits, and
   // vendors with a prefix of their own (`sk-or-v1-`). A fragment under 20 is
