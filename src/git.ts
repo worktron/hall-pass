@@ -510,7 +510,7 @@ function forcedForm(subcommand: string, flags: string[], rest: string[]): { form
     switch: () => [letters(/[fC]/) ?? named("--force", "--discard-changes", "--force-create"), "Discards changes or moves a branch off its commits"],
     restore: () => [rest.find((r) => /^:\/?$|^:\(top\)$/.test(r)), "git restore discards all unstaged changes"],
     worktree: () => [rest[0] === "remove" ? letters(/f/) ?? named("--force") : undefined, "Removes a worktree with the uncommitted work in it"],
-    fetch: () => [rest.slice(1).find((r) => /^\+[^:]+:(?!refs\/(?:remotes|tags)\/)./.test(r)), "Moves a local branch off its commits"],
+    fetch: () => [rest.slice(1).find((r) => (letters(/f/) ?? named("--force") ? /^\+?[^:]+:(?!refs\/(?:remotes|tags)\/)./ : /^\+[^:]+:(?!refs\/(?:remotes|tags)\/)./).test(r)), "Moves a local branch off its commits"],
   }
   const [form, message] = forms[subcommand]?.() ?? []
   return form && message ? { form, message } : undefined

@@ -69,7 +69,7 @@ function touches(name: string, path: string, operation: "read" | "write", ctx: E
 /** The command a wrapper runs, reading the wrapper's own input. */
 export function named(words: string[], assigns: CommandInfo["assigns"], outer: CommandInfo): CommandInfo {
   const name = words[0]!.split("/").pop()!
-  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }) }
+  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }), ...(outer.fetched && { fetched: true }), ...(outer.pipedText !== undefined && { pipedText: outer.pipedText }) }
 }
 
 /** Severity order: a hard stop, a judgment call, an unknown command, a nudge, an allow. */
@@ -510,8 +510,8 @@ export const INSPECTORS: Record<string, Inspector> = {
   sh: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
   bash: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
   zsh: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
-  dash: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
-  ksh: (cmdInfo, ctx) => shellInspector(cmdInfo, ctx),
+  dash: (cmdInfo, ctx) => otherShell(cmdInfo, ctx),
+  ksh: (cmdInfo, ctx) => otherShell(cmdInfo, ctx),
 
   env: (cmdInfo, ctx) => {
     const args = cmdInfo.args
@@ -938,8 +938,8 @@ export const INSPECTORS: Record<string, Inspector> = {
   docker: (cmdInfo, ctx) => {
     const args = cmdInfo.args
     // A database client in a container changes the same data as one outside it.
-    const client = args.findIndex((a, i) => i > 1 && ctx.dbClients.has(a.split("/").pop()!) && args.slice(1, i).some((b) => b === "exec" || b === "run"))
-    if (client > 0) {
+    const client = commandInContainer(args)
+    if (client > 0 && ctx.dbClients.has(args[client]!.split("/").pop()!)) {
       const judged = ctx.evaluate(named(args.slice(client), [], cmdInfo))
       if (judged.decision === "prompt" && args[client + 1] !== undefined) return judged
     }
@@ -2084,6 +2084,29 @@ function shellInspector(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   }
 
   return judgeInlineScript(shell, run.script, ctx, cmdInfo.args.slice(cmdInfo.args.indexOf(run.script) + 1))
+}
+
+/** dash and ksh quote differently from bash, whose grammar the script is read by: a hard stop in it counts, and nothing in it is allowed. */
+function otherShell(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
+  const judged = shellInspector(cmdInfo, ctx)
+  return judged.decision === "prompt" ? judged : unknown(cmdInfo.name)
+}
+
+/** Options of docker's exec and run that take no value. */
+const DOCKER_SWITCH = /^(?:-[itdPTq]+|--(?:rm|init|interactive|tty|no-tty|detach|privileged|read-only|publish-all|no-deps|no-healthcheck|oom-kill-disable|sig-proxy|service-ports|use-aliases|build|quiet|quiet-pull|remove-orphans|disable-content-trust))$/
+
+/** Where the command `docker exec` or `docker run` starts in a container sits: the word after the container or image, or the entry point; -1 when there is none. */
+function commandInContainer(args: string[]): number {
+  let named = false
+  for (let i = args.findIndex((a, at) => at > 0 && /^(?:exec|run)$/.test(a)) + 1; i > 0 && i < args.length; i++) {
+    const arg = args[i]!
+    if (!arg.startsWith("-")) {
+      if (named) return i
+      named = true
+    } else if (!named && arg === "--entrypoint") return i + 1
+    else if (!named && !DOCKER_SWITCH.test(arg) && !arg.includes("=")) i++
+  }
+  return -1
 }
 
 /** The answer for the commands of a shell's inline script. */

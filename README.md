@@ -103,7 +103,7 @@ Default protected paths (always active):
 Default read-only paths (reading is allowed, every write and delete stops):
 - `**/.env`, `**/.env.*` — environment files. Agents read them to run a project; list them under `protected` in your config to stop that too.
 - `**/.hall-pass`, `~/.config/hall-pass/**` and the folder the hook runs from — hall-pass's own rules, log and code
-- `~/.claude/settings.json`, `~/.codex/hooks.json` — where Claude Code and Codex are told to run hall-pass
+- `~/.claude/settings.json`, the `settings.json` in `$CLAUDE_CONFIG_DIR`, and `~/.codex/hooks.json` — where Claude Code and Codex are told to run hall-pass
 - `**/.git/config`, `**/.git/hooks/**`, `~/.gitconfig`, `~/.config/git/**` — git settings that can run a program. `git config` is judged by Layer 2 instead.
 
 Reading a file directly in `~/.ssh` that holds no key is allowed: `*.pub`, `known_hosts*`, `config` and `*.config`, unless it is a symlink. Every write to one still stops, `ssh-keygen -R` included, and so does reading `authorized_keys` or a private key. Listing `~/.ssh/**` in your own config protects every file there again.

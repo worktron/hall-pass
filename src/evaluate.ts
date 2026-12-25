@@ -301,8 +301,13 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
 
   // 7. Dangerous commands — always prompt
   if (cmdInfo.stdinFromPipe && (name === "sudo" || name === "doas")) {
-    const shell = sudoCommand(cmdInfo.args)?.split("/").pop()
+    const shell = sudoCommand(cmdInfo.args)[0]?.split("/").pop()
     if (shell && PIPE_SHELLS.has(shell)) return pipedInto(`${name} ${shell}`)
+  }
+  if (cmdInfo.fetched && (name === "sudo" || name === "doas")) {
+    const words = sudoCommand(cmdInfo.args)
+    const judged = words.length > 0 ? ctx.evaluate(named(words, [], cmdInfo)) : undefined
+    if (judged?.decision === "prompt" && judged.hard) return judged
   }
   if (DANGEROUS_COMMANDS.has(name)) {
     return { decision: "prompt", reason: `dangerous: ${name}`, message: `"${name}" is a destructive command` }
@@ -330,13 +335,13 @@ function runsItsInput({ name, args }: CommandInfo): boolean {
 }
 
 /** The command sudo or doas runs, past its options and assignments. */
-function sudoCommand(args: string[]): string | undefined {
+function sudoCommand(args: string[]): string[] {
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!
     if (/^-[ugpCDhRTUrtc]$|^--(?:user|group|prompt|chdir|host|chroot|role|type|other-user|close-from|command-timeout)$/.test(arg)) i++
-    else if (!arg.startsWith("-") && !/^\w+=/.test(arg)) return arg
+    else if (!arg.startsWith("-") && !/^\w+=/.test(arg)) return args.slice(i)
   }
-  return undefined
+  return []
 }
 
 /**

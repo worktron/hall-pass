@@ -337,7 +337,10 @@ export async function loadConfig(): Promise<HallPassConfig> {
 
   // The global config grants what threads may do without asking (vaults they
   // may read, scripts they may run), so a thread may not write it unasked.
-  result = { ...result, paths: { ...result.paths, read_only: [...result.paths.read_only, getConfigPath()] } };
+  // So does the settings file of the account the session runs in, which is where install.ts registers the hook.
+  const account = process.env.CLAUDE_CONFIG_DIR;
+  const rules = [getConfigPath(), ...(account ? [resolve(account, "settings.json")] : [])];
+  result = { ...result, paths: { ...result.paths, read_only: [...result.paths.read_only, ...rules] } };
 
   return expandConfigPaths(result);
 }

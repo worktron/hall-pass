@@ -44,17 +44,20 @@ function exfilDomain(host: string): string | null {
   return [...EXFIL_DOMAINS].find((domain) => name === domain || name.endsWith("." + domain)) ?? null
 }
 
-/** Commands whose words are addresses, with or without `https://` in front. */
-const TAKES_ADDRESS = new Set(["curl", "wget", "http", "https", "xh", "nc", "ncat"])
-
 /** Options whose value is a file, a header or data, never the address. */
-const TEXT_OR_FILE = /^(?:-[a-zA-Z]*[oOdHFAeuXbcT]|--(?:output|output-document|data[\w-]*|header|form|user-agent|referer|user|request|cookie|upload-file))$/
+const TEXT_OR_FILE = /^--(?:output|output-document|data[\w-]*|header|form|user-agent|referer|user|request|cookie|upload-file|post-data|post-file)$/
+
+/** Commands whose words are addresses, with or without `https://` in front, and their short options with such a value. */
+const TAKES_ADDRESS: Record<string, RegExp> = {
+  curl: /^-[a-zA-Z]*[odHFAeuXbcTwm]$/, wget: /^-[a-zA-Z]*[oOaUe]$/, http: /^-[a-zA-Z]*[oa]$/, https: /^-[a-zA-Z]*[oa]$/, xh: /^-[a-zA-Z]*[oa]$/, nc: /^-[a-zA-Z]*[ipsw]$/, ncat: /^-[a-zA-Z]*[ipsw]$/,
+}
 
 /** The listed service one of a command's own words is the address of: `curl -T notes.txt transfer.sh/x`. */
 export function detectExfilAddress(name: string, args: string[]): string | null {
-  if (!TAKES_ADDRESS.has(name)) return null
+  const short = Object.hasOwn(TAKES_ADDRESS, name) ? TAKES_ADDRESS[name] : undefined
+  if (!short) return null
   for (const [i, arg] of args.entries()) {
-    if (i === 0 || TEXT_OR_FILE.test(args[i - 1]!)) continue
+    if (i === 0 || TEXT_OR_FILE.test(args[i - 1]!) || short.test(args[i - 1]!)) continue
     const host = arg.match(/^(?:--url=)?(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^@/\s]*@)?([a-z0-9.-]+)(?::\d+)?(?:[/?#]|$)/i)?.[1]
     const domain = host && exfilDomain(host)
     if (domain) return domain

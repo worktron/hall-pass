@@ -18,13 +18,24 @@ import { tmpdir } from "os";
 describe("config", () => {
   let tmpDir: string;
 
+  const account = process.env.CLAUDE_CONFIG_DIR;
+
   beforeEach(async () => {
     tmpDir = await mkdtemp(resolve(tmpdir(), "hall-pass-test-"));
+    delete process.env.CLAUDE_CONFIG_DIR;
   });
 
   afterEach(async () => {
     await rm(tmpDir, { recursive: true, force: true });
     delete process.env.HALL_PASS_CONFIG;
+    if (account !== undefined) process.env.CLAUDE_CONFIG_DIR = account;
+  });
+
+  test("the settings file of the account the session runs in is read-only", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "nonexistent.toml");
+    process.env.CLAUDE_CONFIG_DIR = resolve(tmpDir, "account");
+    expect((await loadConfig()).paths.read_only).toContain(resolve(tmpDir, "account", "settings.json"));
+    delete process.env.CLAUDE_CONFIG_DIR;
   });
 
   test("returns defaults when no config file exists", async () => {

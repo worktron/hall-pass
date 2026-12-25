@@ -175,9 +175,12 @@ function lastOperands(args: string[]): number[] {
 function isWritten(name: string, args: string[], i: number): boolean {
   if (OUTPUT_OPTION.test(args[i - 1] ?? "") || OUTPUT_WORD.test(args[i]!)) return true
   if (name === "psql" && (args[i - 1] === "-L" || /^-L./.test(args[i]!))) return true
-  if (name === "rsync" || name === "uniq") return args.includes("--remove-source-files") || lastOperands(args).includes(i)
+  if (name === "rsync" || name === "scp" || name === "uniq") return args.includes("--remove-source-files") || lastOperands(args).includes(i)
   return name === "aws"
 }
+
+/** tar's option for the folder the names after it are read from. */
+const TAR_MOVES = /^(?:-C|--directory|--cd)$/
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
 function uploadedWords(args: string[]): (i: number) => boolean {
@@ -201,17 +204,27 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
   const uploads = name === "gh" ? uploadedWords(args) : null
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
+  // tar reads its words from the folder -C names, and does not read that folder itself.
+  const moved = name === "tar" ? args.findIndex((a) => TAR_MOVES.test(a)) + 1 : 0
+  const from = moved > 0 ? args[moved] : undefined
   const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
   for (const [i, word] of args.entries()) {
     if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
     if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
+    if (from && i > moved && !word.startsWith("-") && !/[$\s]/.test(from) && readsFolders(name, args)) {
+      const packed = resolve(expandTilde(from), expandTilde(word))
+      const decision = checkFilePath(packed, "read", config)
+      if (!decision.allowed) return decision
+      const held = protectedInside(packed, config)
+      if (held) return held
+    }
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
         const decision = checkFilePath(file, operation, config)
         if (!decision.allowed) return decision
-        const held = operation === "read" && readsFolders(name, args) ? protectedInside(file, config) : null
+        const held = operation === "read" && i !== moved && readsFolders(name, args) ? protectedInside(file, config) : null
         if (held) return held
       }
     }
