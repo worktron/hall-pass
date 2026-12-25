@@ -104,7 +104,7 @@ Add tests in `src/inspectors.test.ts` and `src/hook.test.ts`:
 
 Run all tests:
 ```bash
-bun test
+bun run test
 ```
 
 ## Phase 5: Cleanup
@@ -131,7 +131,7 @@ After filtering:
 Remove any `tmp-*` files in the project directory created during this process.
 
 ### Final test run
-Run the full test suite to verify: `bun test`
+Run the full test suite to verify: `bun run test`
 
 ## Phase 6: Commit & Ship
 

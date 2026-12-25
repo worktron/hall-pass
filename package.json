@@ -21,7 +21,7 @@
     "setup:codex": "bun src/install.ts --codex",
     "uninstall": "bun src/uninstall.ts",
     "uninstall:codex": "bun src/uninstall.ts --codex",
-    "test": "bun test",
+    "test": "bun test --timeout 20000",
     "stats": "bun src/stats.ts",
     "eval": "bun src/eval.ts",
     "jev": "bun src/jev-label.ts",

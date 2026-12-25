@@ -1,15 +1,14 @@
 /**
- * Test preload — loaded once per test process via bunfig.toml `[test] preload`.
+ * Test preload, loaded once per test process by bunfig.toml's `[test] preload`.
  *
- * The hook integration tests (hook.test.ts, adversarial.test.ts) spawn a fresh
- * `bun src/hook.ts` subprocess per case (~300 total). A cold bun spawn is ~0.4s
- * normally, but balloons past bun's 5000ms default per-test timeout when the
- * machine is under load (e.g. overlapping test runs), causing spurious
- * "timed out after 5000ms" failures. The fail count tracked wall-clock time,
- * not code. 20s gives ample headroom so transient slow spawns don't flake.
+ * A test here can start shfmt, git or a whole hook, and on a Mac running many
+ * threads those can take longer than bun's 5000ms default. A test past its limit
+ * has its processes killed, so it can also fail on a wrong answer: the parser it
+ * was waiting for is gone. Keep a test to a few such starts.
  *
- * Note: bun does NOT honor `[test] timeout` in bunfig.toml (verified on 1.3.14),
- * so the timeout must be set here via setDefaultTimeout().
+ * bun does NOT honor `[test] timeout` in bunfig.toml, and on 1.5.0 the call here
+ * reaches only the first test file, so package.json's test script passes
+ * --timeout: run `bun run test`.
  */
 import { setDefaultTimeout } from "bun:test"
 import { ensurePinnedShfmt } from "./shfmt-install.ts"
