@@ -82,6 +82,10 @@ export interface CommandInfo {
    * cannot tell it apart by its words.
    */
   landingEval?: true
+  /** True when a download reaches this command: piped in, or run by a substitution in its words or its input. */
+  fetched?: true
+  /** The text piped in, when `echo` or `printf` writes it out on the line: what xargs hands on. */
+  pipedText?: string
 }
 
 export interface RedirectInfo {
@@ -131,6 +135,8 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     // Leftmost command owns the redirect: in `psql <<EOF | head`, the
     // heredoc feeds psql, not head.
     if (stdin !== null && inner.length > 0) inner[0]!.stdin = stdin
+    // `python3 - <<< "$(curl …)"` and `bash < <(curl …)` are `curl … | …`.
+    if (inner.length > 0 && n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) Object.assign(inner[0]!, { stdinFromPipe: true, fetched: true })
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
     for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
@@ -143,7 +149,11 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
     const left = extractCommandInfos(n.X, vars, landingEvals)
     const right = extractCommandInfos(n.Y, vars, landingEvals)
-    if (right.length > 0) right[0]!.stdinFromPipe = true
+    // Every command of a group shares the pipe: `| { true; python3 -; }`.
+    const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
+    const readers = group ? right : right.slice(0, 1)
+    const pipedText = left.length === 1 ? printedText(left[0]!) : undefined
+    for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
     return [...left, ...right]
   }
 
@@ -167,14 +177,44 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   return commands
 }
 
+const READS: ReadonlySet<unknown> = new Set([REDIR.in, REDIR.wordHdoc, REDIR.hdoc, REDIR.dashHdoc])
+const WRAPS = /^(?:timeout|nice|nohup|env|command|exec|sudo|time|caffeinate)$/
+
+/** Whether these words run a download, a wrapper in front of it included. */
+function isDownload(words: string[]): boolean {
+  const names = (WRAPS.test(words[0] ?? "") ? words : words.slice(0, 1)).map((word) => word.split("/").pop()!)
+  return names.some((name) => name === "curl" || name === "wget")
+}
+
+/** Whether a substitution inside this node downloads something: `$(curl …)`, `<(curl …)`. Its own walk, since callInfo asks for every command. */
+function runsDownload(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false
+  const { Type, Args } = node as { Type?: string; Args?: Array<Record<string, unknown>> }
+  if (Type === "CallExpr" && Array.isArray(Args) && isDownload(Args.map((word) => extractWordValue(word) ?? ""))) return true
+  return Object.values(node).some(runsDownload)
+}
+
+/** What `echo` or `printf` prints, when the line spells it out. */
+function printedText({ name, args }: CommandInfo): string | undefined {
+  if (name === "echo") return args.slice(1).filter((a) => !/^-[neE]+$/.test(a)).join(" ")
+  // Every name find prints starts with a folder it was given.
+  if (name === "find") return args.slice(1, args.findIndex((a, i) => i > 0 && /^[-(!]/.test(a)) >>> 0).join("\n")
+  if (name === "printf") return args.slice(1).filter((a) => !a.includes("%")).join("\n").replaceAll("\\n", "\n")
+  return undefined
+}
+
+/** Whether a word has quotes, so the shell passes it on even when it is empty: `grep '' file`. */
+const isQuoted = (word: Record<string, unknown>): boolean => Array.isArray(word?.Parts) && word.Parts.some((part) => /^(?:Sgl|Dbl)Quoted$/.test(part.Type))
+
 /** The command a CallExpr node runs; null when its name renders empty. */
 function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo | null {
   const args = ((n.Args as Array<Record<string, unknown>> | undefined) ?? [])
-    .map((w) => extractWordValue(w, vars))
+    .map((w) => extractWordValue(w, vars) ?? (isQuoted(w) ? "" : null))
     .filter((a): a is string => a !== null)
+  while (args[0] === "") args.shift()
   if (args.length === 0) return null
   const name = args[0]!.split("/").pop()!
-  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n) }
+  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n), ...(runsDownload(n.Args) && { fetched: true as const }) }
 }
 
 /**
@@ -365,7 +405,7 @@ export function extractAllAssigns(node: unknown, vars?: LiteralVars): AssignInfo
 }
 
 /** The variable one word of an export or declare sets, if it sets one. */
-function readDeclaration(word: string): AssignInfo[] {
+export function readDeclaration(word: string): AssignInfo[] {
   const set = /^([A-Za-z_]\w*)\+?=([^]*)$/.exec(word)
   return set ? [{ name: set[1]!, value: set[2]! }] : []
 }

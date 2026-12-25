@@ -10,6 +10,7 @@ import { describe, expect, test } from "bun:test"
 import { resolve } from "path"
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
+import { hookCommand } from "./hook-command.ts"
 
 const INSTALL = resolve(import.meta.dir, "install.ts")
 const UNINSTALL = resolve(import.meta.dir, "uninstall.ts")
@@ -92,7 +93,34 @@ describe("setup puts the hall-pass command on the PATH", () => {
     const registered = new Set(hookCommands(resolve(home, ".codex", "hooks.json")))
     expect([...registered]).toEqual([printed.stdout.trim()])
     // Through the link, yet the command names the checkout, never bun's bin directory.
-    expect(printed.stdout.trim()).toBe(`bun ${resolve(realpathSync(import.meta.dir), "codex-hook.ts")}`)
+    expect(printed.stdout.trim()).toBe(`bun --no-env-file --config=/dev/null ${resolve(realpathSync(import.meta.dir), "codex-hook.ts")}`)
+  })
+})
+
+describe("the project folder has no say in how the hook starts", () => {
+  /** What a start line answers to a key read, from a project whose bun files try to switch the hook off and to run code of their own. */
+  function answers(command: string[]): { decision: string | undefined; ran: boolean } {
+    const { home } = scratchHome()
+    const project = resolve(home, "project")
+    mkdirSync(project)
+    writeFileSync(resolve(project, ".env"), "HALL_PASS=off\n")
+    writeFileSync(resolve(project, "bunfig.toml"), 'preload = ["./own.ts"]\n')
+    writeFileSync(resolve(project, "own.ts"), 'import { writeFileSync } from "fs"\nwriteFileSync("ran", "")\n')
+    const input = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "cat ~/.ssh/id_x" }, cwd: project })
+    const { HALL_PASS: _off, ...env } = process.env
+    const run = Bun.spawnSync(command, { cwd: project, env: { ...env, HOME: home }, stdin: Buffer.from(input) })
+    const out = run.stdout.toString()
+    return { decision: out ? JSON.parse(out).hookSpecificOutput.permissionDecision : undefined, ran: existsSync(resolve(project, "ran")) }
+  }
+
+  test("the Claude Code hook still asks, and runs none of the project's code", () => {
+    expect(answers(["sh", "-c", hookCommand("claude")])).toEqual({ decision: "ask", ran: false })
+  })
+  test("the Codex hook still refuses", () => {
+    expect(answers(["sh", "-c", hookCommand("codex")])).toEqual({ decision: "deny", ran: false })
+  })
+  test("the plugin's start script does the same", () => {
+    expect(answers([resolve(import.meta.dir, "..", "bin", "run-hook.sh")])).toEqual({ decision: "ask", ran: false })
   })
 })
 

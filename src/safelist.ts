@@ -96,9 +96,6 @@ export const SAFE_COMMANDS = new Set([
   // ── Security & certificates ──────────────────────────────────────────
   "ssh-add",
 
-  // ── Container tools ──────────────────────────────────────────────────
-  "docker-compose",
-
   // ── Postgres utilities (no SQL execution) ────────────────────────────
   "pg_isready",
 ])

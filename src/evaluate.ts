@@ -30,6 +30,7 @@ import { checkCommandFeedback } from "./feedback.ts"
 import { rootScope, landingsIn, type Scope } from "./places.ts"
 import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
+import { detectExfilAddress } from "./network.ts"
 
 export type EvalResult =
   /**
@@ -90,6 +91,8 @@ export interface EvalContext {
   gitMoved?: boolean
   /** Whether the line may set ENV, and the interactive shell on it that would run the file ENV names. Shared with the scripts inside it. */
   startupFile: { maySet: boolean; shell?: string }
+  /** How many more scripts inside the line hall-pass reads before it asks. Shared like the one above. */
+  scripts: { left: number }
   evaluate: (cmd: CommandInfo) => EvalResult
   /** The same context for commands that run in another scope: a `bash -c` script, `eval`, `find -execdir`. */
   within: (scope: Scope, commands?: CommandInfo[]) => EvalContext
@@ -127,6 +130,7 @@ export function createEvalContext(
     earlier: [],
     ranInside: [],
     startupFile: { maySet: false },
+    scripts: { left: 600 },
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
     within: (inner, commands) => scopedContext(ctx, inner, commands),
   }
@@ -194,6 +198,9 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     }
   }
 
+  const service = detectExfilAddress(name, cmdInfo.args)
+  if (service) return { decision: "prompt", reason: `exfil: ${service}`, message: `Command targets known data-exfiltration service "${service}"`, hard: true }
+
   // 3. Path checking (only for commands whose positional args are file paths)
   if (isPathAwareCommand(name)) {
     let pathDecision = checkCommandPaths(cmdInfo, ctx.config, ctx.strictPlaceholders, ctx.scope)
@@ -228,6 +235,9 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
   if (option) return { decision: "pass", reason: `unknown: ${name} ${option.split("=")[0]}` }
   const runner = runnerCommand(cmdInfo)
   if (runner) return ctx.evaluate(named(runner, cmdInfo.assigns, cmdInfo))
+  // Options in front of a command no rule names: nobody here can say which word it is.
+  const plain = RUNNERS[name]
+  if (plain && !plain.runs && plain.verb.test(cmdInfo.args[1] ?? "") && cmdInfo.args[plain.words]?.startsWith("-")) return { decision: "pass", reason: `unknown: ${name} ${cmdInfo.args[1]}` }
 
   // 4b. metamax's scripts that push, merge or open a pull request wait for
   //     the user's yes, so bun, safe for any other file, does not run one
@@ -237,6 +247,15 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     if (file !== undefined) {
       return { decision: "prompt", reason: `bun: publishing script ${file}`, message: `"${file.split("/").pop()}" pushes, merges or opens a pull request, which waits for the user's yes` }
     }
+  }
+
+  // bun and deno are safe for a file, as node is; code on the line, or sent to them, is a judgment call for all three.
+  if (name === "bun" || name === "deno") {
+    const words = cmdInfo.args.slice(1)
+    const front = mayStart(words).map((i) => words[i]!)
+    if (front.some((a) => (name === "bun" ? /^(?:-e|-p|--eval|--print)(?:=|$)/ : /^eval$/).test(a))) return { decision: "prompt", reason: `${name}: inline code`, message: `"${name}" runs code written on the line` }
+    const program = words.find((a) => a !== "run" && (a === "-" || !a.startsWith("-"))) ?? ""
+    if (program.startsWith("<(") || (cmdInfo.stdinFromPipe && /^(?:-|\/dev\/(?:stdin|fd\/0))$/.test(program))) return { decision: "prompt", reason: `${name}: program from stdin`, message: `"${name}" is running a program supplied on standard input` }
   }
 
   // 4c. A package put on, or taken off, a public registry.
@@ -353,8 +372,13 @@ const RUNS_A_PROGRAM: Record<string, RegExp> = {
   less: /^\+.*!/,
 }
 
-/** Version managers that run a command with the right tools on the PATH, and how many words come before it. */
-const RUNNERS: Record<string, { verb: RegExp; words: number }> = {
+/** Commands hall-pass has a rule for, wherever they stand. */
+const RULED = /^(?:rm|python3?|bash|sh|zsh|git|node|perl|psql|mysql|sqlite3)$/
+
+/** Tools that run another command, how many words come before it, and, in `runs`, the commands looked for when the rest is a project's own. */
+const RUNNERS: Record<string, { verb: RegExp; words: number; runs?: RegExp }> = {
+  uv: { verb: /^run$/, words: 2, runs: RULED },
+  cmake: { verb: /^-E$/, words: 2, runs: /^(?:rm|remove|remove_directory|env|time|chdir)$/ },
   mise: { verb: /^(?:exec|x)$/, words: 2 },
   fnm: { verb: /^exec$/, words: 2 },
   volta: { verb: /^run$/, words: 2 },
@@ -362,12 +386,26 @@ const RUNNERS: Record<string, { verb: RegExp; words: number }> = {
   direnv: { verb: /^exec$/, words: 3 },
 }
 
+/** Where a tool's own command may start: up to the first word that is neither an option nor, coming after one, perhaps its value. */
+function mayStart(words: string[]): number[] {
+  const end = words.findIndex((word, i) => !word.startsWith("-") && !words[i - 1]?.startsWith("-"))
+  return words.slice(0, end < 0 ? words.length : end + 1).map((_, i) => i)
+}
+
 /** The command a version manager runs: `mise exec node@22 -- npm test`; null when it runs none. */
 function runnerCommand({ name, args }: CommandInfo): string[] | null {
   const runner = RUNNERS[name]
   if (!runner?.verb.test(args[1] ?? "")) return null
   const dashes = args.indexOf("--")
-  const command = args.slice(dashes > 0 ? dashes + 1 : runner.words)
+  let command = args.slice(dashes > 0 ? dashes + 1 : runner.words)
+  // An option in front (`fnm exec --using 22 git …`) may take a value: the command is the first word with a rule.
+  const runs = runner.runs ?? (command[0]?.startsWith("-") ? RULED : undefined)
+  if (runs) {
+    const at = mayStart(command).find((i) => runs.test(command[i]!.split("/").pop()!))
+    if (at === undefined) return null
+    command = command.slice(at)
+    if (name === "cmake" && command[0]!.startsWith("remove")) command[0] = "rm"
+  }
   return command.length > 0 && !command[0]!.startsWith("-") ? command : null
 }
 
@@ -527,6 +565,9 @@ function repositoryScript(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | 
 function dbClientInspect(cmdInfo: CommandInfo): EvalResult {
   const { name, args, stdin } = cmdInfo
   const inlineSql = extractSqlFromArgs(name, args)
+
+  // What a command prints goes into the SQL when the line runs, a quote that ends the string included.
+  if (inlineSql?.includes("$(...)")) return { decision: "prompt", reason: `db client: ${name}`, message: `"${name}" runs SQL a command writes` }
 
   const sources = [inlineSql, stdin].filter((s): s is string => s !== null && s !== undefined)
   if (inlineSql !== undefined && sources.length > 0 && sources.every(isSqlReadOnly)) {

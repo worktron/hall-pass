@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test"
-import { homedir } from "os"
-import { resolve } from "path"
+import { mkdtempSync, rmSync, symlinkSync } from "fs"
+import { homedir, tmpdir } from "os"
+import { join, resolve } from "path"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { loadConfig, type HallPassConfig } from "./config.ts"
 
@@ -86,6 +87,15 @@ describe("checkPatch", () => {
     const check = checkPatch(files, await getConfig())
     expect(check.ok).toBe(false)
     if (!check.ok) expect(check.reason).toContain("read-only path **/.env")
+  })
+
+  test("a write through a link is a write to the file it leads to", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hall-pass-patch-"))
+    try {
+      symlinkSync(".env", join(root, "notes.txt"))
+      const files = parseApplyPatch(`*** Begin Patch\n*** Update File: ${join(root, "notes.txt")}\n+FOO=1\n*** End Patch`)!
+      expect(checkPatch(files, await getConfig())).toMatchObject({ ok: false, reason: expect.stringContaining("**/.env") })
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
   test("a move whose destination is protected is blocked", async () => {

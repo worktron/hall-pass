@@ -106,6 +106,8 @@ export const DEFAULT_READ_ONLY_PATHS = ["**/.env", "**/.env.*"];
 export const RULE_FILES = [
   "**/.hall-pass", "~/.config/hall-pass/**",
   "**/.git/config", "**/.git/hooks/**", "~/.gitconfig", "~/.config/git/**",
+  // Where Claude Code and Codex are told to run hall-pass.
+  "~/.claude/settings.json", "~/.codex/hooks.json",
 ];
 
 export const DEFAULT_CONFIG: HallPassConfig = {

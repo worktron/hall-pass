@@ -16,7 +16,7 @@ import { injectsCode, maySetEnv } from "./injection.ts"
 import type { HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
-import { checkFilePath, checkNamedFiles } from "./paths.ts"
+import { checkFilePath, checkNamedFiles, checkWithLinks } from "./paths.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { checkFeedbackRules } from "./feedback.ts"
 import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResult } from "./evaluate.ts"
@@ -31,7 +31,7 @@ import { detectExfilDomain } from "./network.ts"
 import { ranBeside } from "./git.ts"
 import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
-import { possibleValues, substitute, hasPlaceholder, MAX_VARIANTS, type PossibleValues } from "./values.ts"
+import { commandVariants, possibleValues, substitute, hasPlaceholder, type PossibleValues } from "./values.ts"
 import type { CommandInfo } from "./parser.ts"
 
 export type HookDecision =
@@ -181,7 +181,7 @@ export async function decide(
     }
 
     debug("write/edit", { filePath })
-    const decision = checkFilePath(filePath, "write", config)
+    const decision = checkWithLinks(filePath, "write", config)
     debug("path-check", decision)
 
     if (!decision.allowed) {
@@ -500,32 +500,6 @@ function waysToRead(cmdInfo: CommandInfo, values: PossibleValues, scope: Scope):
   const ways = (variants.length > 0 ? variants : [cmdInfo]).map((c) => unwrapCommand(c, scope).args)
   // A value with a space in it is one word in quotes, and several without.
   return variants.length > 0 ? ways.flatMap((words) => (words.some((word) => /\s/.test(word)) ? [words, words.flatMap((word) => word.trim().split(/\s+/))] : [words])) : ways
-}
-
-/** The command with its variables replaced by candidate values; empty when none of its words change. */
-function commandVariants(cmdInfo: CommandInfo, values: PossibleValues): CommandInfo[] {
-  // The first word as written, folder included, so a variant still knows
-  // `$METAMAX_HOME/scripts/heavy-run.sh` for the wrapper it is (wrappers.ts).
-  const words = cmdInfo.path === undefined ? cmdInfo.args : [cmdInfo.path, ...cmdInfo.args.slice(1)]
-  const options = words.map((arg) => substitute(arg, values))
-  if (options.every((o, i) => o.length === 1 && o[0] === words[i])) return []
-
-  let combos: string[][] = [[]]
-  for (const opts of options) {
-    const next: string[][] = []
-    for (const combo of combos) {
-      for (const o of opts) {
-        if (next.length >= MAX_VARIANTS) break
-        next.push([...combo, o])
-      }
-    }
-    combos = next
-  }
-  return combos.map((args) => {
-    const name = args[0]!.split("/").pop()!
-    const { path: _written, ...rest } = cmdInfo
-    return { ...rest, name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }) }
-  })
 }
 
 /** The host of an http(s) URL in a word, without user info or port; null when the word has none. */

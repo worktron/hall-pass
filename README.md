@@ -26,7 +26,7 @@ This correctly handles:
 
 Every command on a line is judged, and the strictest answer wins: a judgment call or a nudge about one command never hides a hard stop in another. The checks for keys and for upload sites read the raw text first, so they hold for a line nobody can parse. Claude Code runs commands in zsh, so a line bash cannot read is read as zsh: a hard stop in it still stops, and anything else in it is left to review, never allowed.
 
-A command is trusted for its name only when the name finds the program a package manager or the system installed. `./cat`, `/tmp/x/grep` and any other program in a folder nothing installs into is an unknown command; a project's own `bin/` and `node_modules/.bin` count as installed. A tool that runs another command (`xargs`, `find -exec`, `timeout`, `env`, `mise exec`) is judged by the command it runs; `bunx` and `npx` are allowed whatever package they run.
+A command is trusted for its name only when the name finds the program a package manager or the system installed. `./cat`, `/tmp/x/grep` and any other program in a folder nothing installs into is an unknown command; a project's own `bin/` and `node_modules/.bin` count as installed. A tool that runs another command (`xargs`, `find -exec`, `timeout`, `env`, `mise exec`) is judged by the command it runs; `bunx` and `npx` are allowed whatever package they run. Code written on the line or sent to the program (`bun -e`, `node -e`, `python3 -c`, `curl … | python3 -`) is a judgment call.
 
 If hall-pass itself fails (an unreadable input, its parser missing), it asks, and under Codex refuses, saying what went wrong.
 
@@ -103,9 +103,12 @@ Default protected paths (always active):
 Default read-only paths (reading is allowed, every write and delete stops):
 - `**/.env`, `**/.env.*` — environment files. Agents read them to run a project; list them under `protected` in your config to stop that too.
 - `**/.hall-pass`, `~/.config/hall-pass/**` and the folder the hook runs from — hall-pass's own rules, log and code
+- `~/.claude/settings.json`, `~/.codex/hooks.json` — where Claude Code and Codex are told to run hall-pass
 - `**/.git/config`, `**/.git/hooks/**`, `~/.gitconfig`, `~/.config/git/**` — git settings that can run a program. `git config` is judged by Layer 2 instead.
 
 Reading a file directly in `~/.ssh` that holds no key is allowed: `*.pub`, `known_hosts*`, `config` and `*.config`, unless it is a symlink. Every write to one still stops, `ssh-keygen -R` included, and so does reading `authorized_keys` or a private key. Listing `~/.ssh/**` in your own config protects every file there again.
+
+A command that reads everything under a folder (`grep -r`, `cp -R`, `tar -c`, `rsync`, `zip -r`, `rg --hidden`) stops when a key directory is somewhere under it, so `grep -r x ~` stops and `grep -r x src` does not. A link counts as the file it leads to, for Write, Edit and Codex patches too, even when that file is not there yet.
 
 `cp <file> <new file>` into a temp or `scratchpad` folder is judged as a read of its source, so `cp .env $TMPDIR/env.backup` passes as `cat .env` does. The copy needs a new name: a target that is a folder, or that the same line makes one, keeps the source's name and stops, and so does a copy into the project.
 
@@ -193,6 +196,8 @@ bun run setup
 ```
 
 This downloads [shfmt](https://github.com/mvdan/sh) (used to parse Bash commands, a fixed version whose SHA-256 is checked before it runs; a shfmt on your PATH is never used), registers hooks for Bash, Write, and Edit tools in `~/.claude/settings.json`, and sets up non-Bash tool permissions (Read, Glob, Grep, WebFetch, WebSearch).
+
+The hook starts with bun's `--no-env-file --config=/dev/null`, so nothing in the project an agent works in can configure it. An install from before those options were added has a plainer start line: run `bun run setup` again (and `bun run setup:codex` for Codex) after updating.
 
 Setup also runs `bun link`, which puts the `hall-pass` command on your PATH (in bun's global bin directory), pointing at this checkout.
 
@@ -348,7 +353,7 @@ Programs that want hall-pass's answers ask the `hall-pass` command instead of re
 
 ```bash
 hall-pass decision toolu_01ABC   # {"decision":"prompt","layer":"git","reason":"git: push to protected branch main"}
-hall-pass codex-hook             # bun /path/to/hall-pass/src/codex-hook.ts
+hall-pass codex-hook             # bun --no-env-file --config=/dev/null /path/to/hall-pass/src/codex-hook.ts
 ```
 
 `decision` prints the last decision recorded for that tool call, from the live audit log or its newest archive. An id it has no decision for exits 1 with nothing on stdout; a missing id exits 2. `codex-hook` prints the command `bun run setup:codex` registers, for a program that writes a Codex hooks file of its own.

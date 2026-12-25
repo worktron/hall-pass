@@ -7,9 +7,9 @@
 
 import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
-import { gitTracksFile, isScratchDir } from "./repo.ts"
+import { gitTracksFile, isScratchDir, realPath } from "./repo.ts"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "path"
-import { existsSync, lstatSync, readdirSync, realpathSync } from "fs"
+import { existsSync, lstatSync, readdirSync } from "fs"
 import { homedir, userInfo } from "os"
 import type { Scope } from "./places.ts"
 import type { CommandInfo } from "./parser.ts"
@@ -112,11 +112,15 @@ export function filesNamed(word: string, scope?: Scope): string[] {
   return braces(word).flatMap((w) => {
     const own = `~${userInfo().username}`
     const path = expandTilde(w === own || w.startsWith(own + "/") ? "~" + w.slice(own.length) : w)
-    const from = isAbsolute(path) ? [path] : scope?.places?.map((place) => resolve(place, path)) ?? [resolve(path)]
-    return from.flatMap(wildcards).flatMap((f) => {
-      try { return [f, realpathSync(f)] } catch { return [f] }
-    })
+    const from = isAbsolute(path) ? [path] : (scope?.places ?? scope?.perhaps)?.map((place) => resolve(place, path)) ?? [resolve(path)]
+    return from.flatMap(wildcards).flatMap((f) => [f, realPath(f)])
   })
+}
+
+/** One file named in full, and the file a link there leads to. */
+export function checkWithLinks(file: string, operation: Operation, config: HallPassConfig): PathDecision {
+  const own = checkFilePath(file, operation, config)
+  return own.allowed ? checkFilePath(realPath(resolve(expandTilde(file))), operation, config) : own
 }
 
 /** Whether a line may do this to every file a word could name, from every folder it could stand in. */
@@ -207,6 +211,8 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
         const decision = checkFilePath(file, operation, config)
         if (!decision.allowed) return decision
+        const held = operation === "read" && readsFolders(name, args) ? protectedInside(file, config) : null
+        if (held) return held
       }
     }
   }
@@ -279,6 +285,22 @@ export function checkFilePath(filePath: string, operation: Operation, config: Ha
   return { allowed: true, reason: "" }
 }
 
+/** The stop for a command that reads everything under `folder`, when a protected folder such as ~/.ssh is in there. */
+function protectedInside(folder: string, config: HallPassConfig): PathDecision | null {
+  const top = resolve(expandTilde(folder)).replace(/\/?$/, "/").toLowerCase()
+  const held = config.paths.protected.find((p) => /^[~/]/.test(p) && expandTilde(p).toLowerCase().startsWith(top))
+  return held ? { allowed: false, reason: `reads a folder that holds protected path ${held}` } : null
+}
+
+/** Whether a command that is not cp reads every file under the folders it is given. */
+function readsFolders(name: string, args: string[]): boolean {
+  if (/^[ef]?grep$/.test(name)) return args.some((a) => /^-[a-zA-Z]*[rR]|^--(?:dereference-)?recursive$/.test(a))
+  // ripgrep leaves dotfiles out unless told not to.
+  if (name === "rg") return args.some((a) => /^-[a-zA-Z]*(?:\.|u[a-zA-Z]*u)|^--hidden$/.test(a))
+  if (name === "zip" || name === "scp") return args.some((a) => /^-[a-zA-Z]*r/.test(a))
+  return name === "rsync" || (name === "tar" && args.some((a, i) => (i === 1 || a.startsWith("-")) && /^-?[a-zA-Z]*c|^--create$/.test(a)))
+}
+
 /** Determine the operation type for a command. */
 function getOperationType(commandName: string): "read" | "write" | "delete" {
   if (READ_COMMANDS.has(commandName)) return "read"
@@ -325,6 +347,7 @@ export function checkCommandPaths(
   // cp's words before its last one are its sources, unless -t names the target first.
   const target = commandInfo.name === "cp" && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? lastOperands(commandInfo.args)[0] : undefined
   const lastSource = (target ?? 1) - 1
+  const copiesFolders = commandInfo.name === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))
   let unknown: string | undefined
 
   for (const [i, arg] of args.entries()) {
@@ -344,6 +367,8 @@ export function checkCommandPaths(
     for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
       const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config)
       if (!decision.allowed) return decision
+      const held = copiesFolders && i < lastSource ? protectedInside(file, config) : null
+      if (held) return held
     }
   }
 
