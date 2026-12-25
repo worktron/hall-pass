@@ -1263,12 +1263,13 @@ describe("where a command runs decides what it touches", () => {
     expect(await judge(["cat ./id_x", "cat id_x"], join(home, ".ssh"))).toEqual(["stopped", "stopped"])
   })
 
-  test("each folder tar moves to is followed from the one before", async () => {
+  test("what tar packs is found from every folder the line names", async () => {
     const deep = join(project, "one", "two")
     mkdirSync(deep, { recursive: true })
-    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
+    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz --dereference -C .. ../../home/.ssh", "tar -czfCache.tgz -C .. ../../home/.ssh", "tar csCf ,x,y, ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz -C ~/Workspace --dereference -C .. .ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
     expect(await judge(lines, deep)).toEqual(lines.map(() => "stopped"))
-    expect(await judge(["tar -czf /tmp/h.tgz -C .. two"], deep)).toEqual(["allowed"])
+    const plain = ["tar -czf /tmp/h.tgz -C .. two", "tar -C .. -czf /tmp/h.tgz two", "tar -C src -czf ../x.tgz .", "tar -czf ../../x.tgz ../one ../two", "tar --exclude=.git -czf /tmp/h.tgz ."]
+    expect(await judge(plain, deep)).toEqual(plain.map(() => "allowed"))
   })
 
   test("a push from a copy in a temp folder goes where its remote says", async () => {

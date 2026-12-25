@@ -184,23 +184,31 @@ function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolea
   return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
 }
 
-/** Every folder tar's names could be read from: each -C moves on from the one before, as cd does. */
-function tarFolders(args: string[], scope?: Scope): string[] {
-  let current = scope?.places ?? scope?.perhaps ?? [resolve(".")]
-  const reached = new Set(current)
-  const move = (folder: string | undefined) => {
-    if (!folder) return
-    current = [...new Set(filesNamed(folder, { places: current }))]
-    for (const place of current) reached.add(place)
+/**
+ * Every file or folder a tar that packs could read, without saying which word
+ * is an option's value: each word, looked up from the line's folder and from
+ * every folder the line names, climbing as far as all its `..` could take it.
+ */
+function packedFiles(args: string[], scope?: Scope): string[] {
+  const excused = packsOnlyNames(args) ? 4 : -1
+  // Only after letters that take no value; anywhere else the archive counts as a name.
+  const isArchive = (i: number) => /^(?:-[acjJptvzZ]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[acjJptvzZ]*f$/.test(args[1]!))
+  const words = args.flatMap((arg, i) => {
+    // `-C../x` and `--directory=../x` hold their word.
+    const word = arg.startsWith("-") ? arg.match(/^(?:-[a-zA-Z]*?C|--[a-z-]+=)([^]+)$/)?.[1] : arg
+    if (i === 0 || !word || isArchive(i) || /[$\s]/.test(word) || /^--(?:ex|in)clude\b/.test(arg) || /^--(?:ex|in)clude$/.test(args[i - 1]!)) return []
+    return [{ word, tested: i !== excused, ups: word.split("/").filter((part) => part === "..").length }]
+  })
+  const ups = words.reduce((sum, w) => sum + w.ups, 0)
+  const start = scope?.places ?? scope?.perhaps ?? [resolve(".")]
+  const folders = new Set<string>()
+  const climb = (folder: string, times: number) => {
+    for (let at = folder, i = 0; i <= times; i++, at = dirname(at)) folders.add(at)
   }
-  // `tar czfC <archive> <folder> <names>`: the words after it are its letters' values, in turn.
-  const letters = args[1]?.match(/^[a-zA-Z]*C[a-zA-Z]*$/)?.[0].match(/[bfCTXI]/g) ?? []
-  letters.forEach((letter, i) => { if (letter === "C") move(args[2 + i]) })
-  for (const [i, arg] of args.entries()) {
-    const option = i > 0 && arg.match(/^(?:-[a-zA-Z]*?C|--(?:d[a-z]*|cd)(?:=|$))([^]*)$/)
-    if (option) move(option[1] || args[i + 1])
-  }
-  return [...reached]
+  for (const place of start) climb(place, ups)
+  for (const w of words) for (const folder of filesNamed(w.word, { places: start })) climb(folder, ups - w.ups)
+  const names = new Set(words.filter((w) => w.tested).map((w) => w.word.replace(/^(?:\.\.?(?:\/+|$))+/, "") || w.word))
+  return [...names].flatMap((name) => filesNamed(name, { places: name.startsWith("..") ? start : [...folders] }))
 }
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
@@ -226,19 +234,17 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
   const packs = name === "tar" && readsFolders(name, args)
-  const folders = packs ? tarFolders(args, scope) : []
   const excused = packs && packsOnlyNames(args) ? 4 : -1
-  const isArchive = (i: number) => /^(?:-[a-zA-Z]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[a-zA-Z]*f$/.test(args[1]!))
+  for (const file of packs ? packedFiles(args, scope) : []) {
+    const decision = checkFilePath(file, "read", config)
+    const held = decision.allowed ? protectedInside(file, config) : decision
+    if (held) return held
+  }
   const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
   for (const [i, word] of args.entries()) {
     if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
-    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || (TEXT_OPTION.test(args[i - 1] ?? "") && !(packs && /^-\w$/.test(args[i - 1]!)))) continue
+    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
-    for (const file of packs && i !== excused && !word.startsWith("-") && !isArchive(i) ? filesNamed(word, { places: folders }) : []) {
-      const decision = checkFilePath(file, "read", config)
-      const held = decision.allowed ? protectedInside(file, config) : decision
-      if (held) return held
-    }
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
