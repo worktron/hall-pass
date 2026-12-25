@@ -250,7 +250,7 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const uploads = name === "gh" ? uploadedWords(args) : null
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
-  const packs = name === "tar" && (tarPacks(args, sure) || tarPacks(written, sure))
+  const packs = name === "tar" && (tarPacks(args) || tarPacks(written))
   const excused = packs && sure && packsOnlyNames(args) ? 4 : -1
   for (const file of packs ? packedFiles(args, sure, scope) : []) {
     const decision = checkFilePath(file, "read", config)
@@ -357,13 +357,13 @@ function readsFolders(name: string, args: string[]): boolean {
   return name === "rsync"
 }
 
-/** Whether tar makes or adds to an archive. When not `sure`, it does unless a word says it lists or unpacks. */
-function tarPacks(args: string[], sure: boolean): boolean {
-  // The options without a dash stand first; `$(…)` may be no word at all.
-  const first = args.findIndex((a, i) => i > 0 && !a.includes("$"))
-  // After C, f, T or X the rest of a dashed word is a value.
-  const packs = args.some((a, i) => (i === first && /^[a-zA-Z]*[cru]/.test(a)) || /^-[abd-eg-zABD-SU-WYZ]*[cru]|^-c|^--(?:cr[eat]*|ap[pend]*|upd[ate]*)$/.test(a))
-  return packs || (!sure && !args.some((a, i) => (i === first && /^[a-zA-Z]*[xt]/.test(a)) || /^-[a-eg-zABD-SU-WYZ]*[xt]|^--(?:ext[ract]*|get|li[st]*)$/.test(a)))
+/** Whether tar makes or adds to an archive. With a word hall-pass cannot read, it does unless its first option says it unpacks or lists. */
+function tarPacks(args: string[]): boolean {
+  // The first word may leave out the dash. After C, f, T or X the rest of a dashed word is a value.
+  const adds = args.some((a, i) => (i === 1 && /^[a-zA-Z]*[cru]/.test(a)) || /^-[abd-eg-zABD-SU-WYZ]*[cru]|^-c|^--(?:cr[eat]*|ap[pend]*|up[date]*)$/.test(a))
+  if (adds || !args.some((a) => /[{$]/.test(a))) return adds
+  const option = args.findIndex((a, i) => i > 0 && !/^--[a-z-]+=[^{$]*$/.test(a))
+  return !/^-?[abd-eg-zABD-SU-WYZ]*[xt]|^--(?:ext[ract]*|get|li[st]*)$/.test(args[option] ?? "")
 }
 
 /** Determine the operation type for a command. */
