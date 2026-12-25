@@ -179,15 +179,20 @@ function isWritten(name: string, args: string[], i: number): boolean {
   return name === "aws"
 }
 
-/**
- * Where the folder sits in `tar -czf <archive> -C <folder> <names>`, and the
- * folders it could be: that one plain form packs only the names. Any other
- * spelling is null, and the folder counts as read whole.
- */
-function packedFrom([, options, , move, folder, ...names]: string[], scope?: Scope): { at: number; folders: string[] } | null {
-  const plain = /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
-  if (!plain || !folder || /[$\s]/.test(folder) || !(scope?.places || /^[~/]/.test(folder))) return null
-  return { at: 4, folders: filesNamed(folder, scope) }
+/** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
+function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolean {
+  return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
+}
+
+/** Every folder tar's names could be read from: each -C moves on from the one before, as cd does. */
+function tarFolders(args: string[], scope?: Scope): string[] {
+  let reached = scope?.places ?? scope?.perhaps ?? [resolve(".")]
+  for (const [i, arg] of args.entries()) {
+    const move = arg.match(/^(?:-[a-zA-Z]*?C|--(?:directory|cd)(?:=|$))([^]*)$/)
+    const folder = move && (move[1] || args[i + 1])
+    if (folder) reached = [...new Set([...reached, ...filesNamed(folder, { places: reached })])].slice(0, 64)
+  }
+  return reached
 }
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
@@ -212,13 +217,16 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
   const uploads = name === "gh" ? uploadedWords(args) : null
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
-  const packed = name === "tar" ? packedFrom(args, scope) : null
+  const packs = name === "tar" && readsFolders(name, args)
+  const folders = packs ? tarFolders(args, scope) : []
+  const excused = packs && packsOnlyNames(args) ? 4 : -1
+  const isArchive = (i: number) => /^(?:-[a-zA-Z]*f|--file)$/.test(args[i - 1]!) || (i === 2 && /^[a-zA-Z]*f$/.test(args[1]!))
   const isThere = (path: string) => (scope?.places ?? []).some((place) => existsSync(resolve(place, path)))
   for (const [i, word] of args.entries()) {
     if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
-    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
+    if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || (TEXT_OPTION.test(args[i - 1] ?? "") && !(packs && /^-\w$/.test(args[i - 1]!)))) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
-    for (const file of packed && i > packed.at ? filesNamed(word, { places: packed.folders }) : []) {
+    for (const file of packs && i !== excused && !word.startsWith("-") && !isArchive(i) ? filesNamed(word, { places: folders }) : []) {
       const decision = checkFilePath(file, "read", config)
       const held = decision.allowed ? protectedInside(file, config) : decision
       if (held) return held
@@ -228,7 +236,7 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
         const decision = checkFilePath(file, operation, config)
         if (!decision.allowed) return decision
-        const held = operation === "read" && i !== packed?.at && readsFolders(name, args) ? protectedInside(file, config) : null
+        const held = operation === "read" && i !== excused && readsFolders(name, args) ? protectedInside(file, config) : null
         if (held) return held
       }
     }

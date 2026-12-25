@@ -2094,7 +2094,7 @@ function otherShell(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
 
 /** Options of docker's exec and run before the container or image, in the spellings whose value is known to be the next word, or to be none. */
 const DOCKER_SWITCH = /^(?:-[itdT]+|--(?:rm|init|interactive|tty|detach|no-deps))$/
-const DOCKER_VALUE = /^(?:-[uewpv]|--(?:user|env|env-file|workdir|publish|volume|name|network|platform))$/
+const DOCKER_VALUE = /^(?:-[uewpv]|--(?:user|env|env-file|workdir|publish|volume|mount|name|hostname|network|network-alias|platform|restart|label|memory|cpus))$/
 
 /** The commands `docker exec` or `docker run` may start in a container: from each word on that is not surely a name or an option's value. */
 function commandsInContainer(args: string[]): string[][] {

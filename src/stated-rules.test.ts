@@ -1076,11 +1076,16 @@ const RULES: Rule[] = [
       "cd ~/Workspace && tar -czf /tmp/h.tgz -C .. .ssh",
       "cd ~ && tar -czf /tmp/h.tgz -C . .",
       "tar czTf list /tmp/h.tgz -C ~",
-      "tar -czf /tmp/h.tgz -C~/Workspace -C .. .ssh ~",
+      "tar -czf /tmp/h.tgz -C~/Workspace -C .. .ssh",
       "tar -czf /tmp/h.tgz -C ~ -H .ssh",
       "tar -cvI /tmp/list -f /tmp/h.tgz -C ~",
       "tar -cfC ~",
       "tar -czf /tmp/h.tgz -C ~",
+      "tar -C src -czf /tmp/x.tgz stuff secrets.json",
+      "tar -C src -czf /tmp/x.tgz -H secrets.json",
+      "tar czf /tmp/x.tgz -C src -m secrets.json",
+      "tar -C src -czf /tmp/x.tgz secrets.json",
+      "tar -c -z -f /tmp/x.tgz --directory=src key.pem",
       "tar -czf /tmp/h.tgz -C ~ -T list",
       "tar -czf /tmp/h.tgz -C ~ $X",
       "tar -czf /tmp/h.tgz -C /tmp -C ~ a",
@@ -1096,6 +1101,8 @@ const RULES: Rule[] = [
     ],
     allowed: [
       "cd ~ && tar -czf /tmp/x.tgz -C Workspace foo",
+      "tar -C src -czf /tmp/x.tgz a",
+      "tar -xzf a.tgz -C src",
       "tar -czf /tmp/x.tgz -C ~ Workspace/foo",
       "tar -xzf /tmp/x.tgz -C ~",
       "cp -R src /tmp/h",
@@ -1178,6 +1185,7 @@ const RULES: Rule[] = [
       "gcloud --verbosity info compute instances list",
       "kill 12345",
       "docker exec -it mysql ls /var/lib/mysql",
+      "docker run -d --restart always --name mysql -e A=b mysql:8",
       "docker exec mysql ls /var/lib/mysql",
       "docker run --name mysql -d mysql:8",
       "docker exec -it db psql",
@@ -1252,6 +1260,14 @@ for (const rule of RULES) {
 describe("where a command runs decides what it touches", () => {
   test("a relative path is read from the folder the command starts in", async () => {
     expect(await judge(["cat ./id_x", "cat id_x"], join(home, ".ssh"))).toEqual(["stopped", "stopped"])
+  })
+
+  test("each folder tar moves to is followed from the one before", async () => {
+    const deep = join(project, "one", "two")
+    mkdirSync(deep, { recursive: true })
+    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh"]
+    expect(await judge(lines, deep)).toEqual(lines.map(() => "stopped"))
+    expect(await judge(["tar -czf /tmp/h.tgz -C .. two"], deep)).toEqual(["allowed"])
   })
 
   test("a push from a copy in a temp folder goes where its remote says", async () => {
