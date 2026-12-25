@@ -239,7 +239,7 @@ function uploadedWords(args: string[]): (i: number) => boolean {
 export function checkEveryWord({ name, args: written }: CommandInfo, config: HallPassConfig, scope?: Scope): PathDecision {
   // What a word means to tar depends on its place, so brace lists are split first, as the shell does.
   // A quoted list stays whole and `$(…)` can be any number of words, so with either no place is sure.
-  const args = name === "tar" ? written.flatMap(braces) : written
+  const args = name === "tar" ? written.flatMap((w) => (w.includes("{") ? braces(w).filter(Boolean) : [w])) : written
   const sure = name !== "tar" || !written.some((w) => /[{$]/.test(w))
   const open: PathDecision = { allowed: true, reason: "" }
   if (NO_FILE_WORDS.has(name)) return open
@@ -250,7 +250,7 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const uploads = name === "gh" ? uploadedWords(args) : null
   // `grep '' <file>`: an empty pattern is gone from the words, and the file sits in its place.
   const lastOperand = args.findLastIndex((a) => !a.startsWith("-"))
-  const packs = name === "tar" && (readsFolders(name, args) || readsFolders(name, written))
+  const packs = name === "tar" && (tarPacks(args, sure) || tarPacks(written, sure))
   const excused = packs && sure && packsOnlyNames(args) ? 4 : -1
   for (const file of packs ? packedFiles(args, sure, scope) : []) {
     const decision = checkFilePath(file, "read", config)
@@ -354,7 +354,16 @@ function readsFolders(name: string, args: string[]): boolean {
   // ripgrep leaves dotfiles out unless told not to.
   if (name === "rg") return args.some((a) => /^-[a-zA-Z]*(?:\.|u[a-zA-Z]*u)|^--hidden$/.test(a))
   if (name === "zip" || name === "scp") return args.some((a) => /^-[a-zA-Z]*r/.test(a))
-  return name === "rsync" || (name === "tar" && args.some((a, i) => (i === 1 || a.startsWith("-")) && /^-?[a-zA-Z]*c|^--create$/.test(a)))
+  return name === "rsync"
+}
+
+/** Whether tar makes or adds to an archive. When not `sure`, it does unless a word says it lists or unpacks. */
+function tarPacks(args: string[], sure: boolean): boolean {
+  // The options without a dash stand first; `$(…)` may be no word at all.
+  const first = args.findIndex((a, i) => i > 0 && !a.includes("$"))
+  // After C, f, T or X the rest of a dashed word is a value.
+  const packs = args.some((a, i) => (i === first && /^[a-zA-Z]*[cru]/.test(a)) || /^-[abd-eg-zABD-SU-WYZ]*[cru]|^-c|^--(?:cr[eat]*|ap[pend]*|upd[ate]*)$/.test(a))
+  return packs || (!sure && !args.some((a, i) => (i === first && /^[a-zA-Z]*[xt]/.test(a)) || /^-[a-eg-zABD-SU-WYZ]*[xt]|^--(?:ext[ract]*|get|li[st]*)$/.test(a)))
 }
 
 /** Determine the operation type for a command. */
