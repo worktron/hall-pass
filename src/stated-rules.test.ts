@@ -1266,9 +1266,10 @@ describe("where a command runs decides what it touches", () => {
   test("what tar packs is found from every folder the line names", async () => {
     const deep = join(project, "one", "two")
     mkdirSync(deep, { recursive: true })
-    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz --dereference -C .. ../../home/.ssh", "tar -czfCache.tgz -C .. ../../home/.ssh", "tar csCf ,x,y, ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz -C ~/Workspace --dereference -C .. .ssh", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
+    symlinkSync(home, join(deep, "My Files"))
+    const lines = ["tar -czf /tmp/h.tgz -C ~/Workspace -C .. .ssh", "tar -C ~/Workspace -czf /tmp/h.tgz ../.ssh", "tar -czf /tmp/h.tgz --directory=~/Workspace --directory=.. .ssh", "tar czfC /tmp/h.tgz ~/Workspace ../.ssh", "tar cCf ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz --dereference -C .. ../../home/.ssh", "tar -czfCache.tgz -C .. ../../home/.ssh", "tar csCf ,x,y, ~/Workspace /tmp/h.tar ../.ssh", "tar -czf /tmp/h.tgz -C ~/Workspace --dereference -C .. .ssh", "tar -czf /tmp/h.tgz -C ~/Workspace ..", "tar -czf /tmp/h.tgz -C ~/Workspace/a ../..", "tar -C ~/Workspace -czf /tmp/h.tgz ..", "tar -czf /tmp/h.tgz -C ~/Workspace -C x ../..", "tar -czf /tmp/h.tgz -C ~/Workspace -C .. .", "tar -czf /tmp/h.tgz --directory=\"My Files\" .ssh", "tar -czf /tmp/h.tgz -C \"My Files\" .", "tar -c --direct=~/Workspace -f /tmp/h.tar ../.ssh", `tar -czf /tmp/h.tgz ${"-C a -C .. ".repeat(40)}-C ~/Workspace ../.ssh`]
     expect(await judge(lines, deep)).toEqual(lines.map(() => "stopped"))
-    const plain = ["tar -czf /tmp/h.tgz -C .. two", "tar -C .. -czf /tmp/h.tgz two", "tar -C src -czf ../x.tgz .", "tar -czf ../../x.tgz ../one ../two", "tar --exclude=.git -czf /tmp/h.tgz ."]
+    const plain = ["tar -czf /tmp/h.tgz -C .. two", "tar -C .. -czf /tmp/h.tgz two", "tar -C src -czf ../x.tgz .", "tar -czf ../../x.tgz ../one ../two", "tar --exclude=.git -czf /tmp/h.tgz .", "tar -czf /tmp/h.tgz -C ../.. one", "tar -czf \"my copy.tgz\" \"a b\""]
     expect(await judge(plain, deep)).toEqual(plain.map(() => "allowed"))
   })
 

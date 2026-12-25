@@ -186,8 +186,8 @@ function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolea
 
 /**
  * Every file or folder a tar that packs could read, without saying which word
- * is an option's value: each word, looked up from the line's folder and from
- * every folder the line names, climbing as far as all its `..` could take it.
+ * tells tar to move: each word, looked up from the line's folder and from every
+ * word that could be an option's value, climbing as far as all its `..` could take it.
  */
 function packedFiles(args: string[], scope?: Scope): string[] {
   const excused = packsOnlyNames(args) ? 4 : -1
@@ -196,8 +196,10 @@ function packedFiles(args: string[], scope?: Scope): string[] {
   const words = args.flatMap((arg, i) => {
     // `-C../x` and `--directory=../x` hold their word.
     const word = arg.startsWith("-") ? arg.match(/^(?:-[a-zA-Z]*?C|--[a-z-]+=)([^]+)$/)?.[1] : arg
-    if (i === 0 || !word || isArchive(i) || /[$\s]/.test(word) || /^--(?:ex|in)clude\b/.test(arg) || /^--(?:ex|in)clude$/.test(args[i - 1]!)) return []
-    return [{ word, tested: i !== excused, ups: word.split("/").filter((part) => part === "..").length }]
+    if (i === 0 || !word || isArchive(i) || word.includes("$") || /^--(?:ex|in)clude\b/.test(arg) || /^--(?:ex|in)clude$/.test(args[i - 1]!)) return []
+    // An option's value follows it, and those of tar's dashless first word follow that word.
+    const value = arg.startsWith("-") || args[i - 1]!.startsWith("-") || (/^[a-zA-Z]+$/.test(args[1]!) && i <= args[1]!.length + 1)
+    return [{ word, value, tested: i !== excused, ups: word.split("/").filter((part) => part === "..").length }]
   })
   const ups = words.reduce((sum, w) => sum + w.ups, 0)
   const start = scope?.places ?? scope?.perhaps ?? [resolve(".")]
@@ -206,9 +208,10 @@ function packedFiles(args: string[], scope?: Scope): string[] {
     for (let at = folder, i = 0; i <= times; i++, at = dirname(at)) folders.add(at)
   }
   for (const place of start) climb(place, ups)
-  for (const w of words) for (const folder of filesNamed(w.word, { places: start })) climb(folder, ups - w.ups)
-  const names = new Set(words.filter((w) => w.tested).map((w) => w.word.replace(/^(?:\.\.?(?:\/+|$))+/, "") || w.word))
-  return [...names].flatMap((name) => filesNamed(name, { places: name.startsWith("..") ? start : [...folders] }))
+  for (const w of words.filter((w) => w.value)) for (const folder of filesNamed(w.word, { places: start })) climb(folder, ups - w.ups)
+  // `..` is one of the folders climbed to.
+  const names = new Set(words.filter((w) => w.tested).map((w) => w.word.replace(/^(?:\.\.?(?:\/+|$))+/, "") || "."))
+  return [...names].flatMap((name) => filesNamed(name, { places: [...folders] }))
 }
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */

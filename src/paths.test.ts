@@ -1,7 +1,8 @@
 import { afterAll, describe, test, expect } from "bun:test"
-import { checkFilePath, checkCommandPaths, checkWithLinks } from "./paths.ts"
+import { checkEveryWord, checkFilePath, checkCommandPaths, checkWithLinks } from "./paths.ts"
 import { DEFAULT_EXEMPT_TRACKED_SOURCE_CODE, DEFAULT_PROTECTED_PATHS, type HallPassConfig } from "./config.ts"
 import type { CommandInfo } from "./parser.ts"
+import { rootScope } from "./places.ts"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { homedir, tmpdir } from "os"
 import { dirname, resolve } from "path"
@@ -194,6 +195,42 @@ describe("checkWithLinks", () => {
   }
   test("an ordinary new file is allowed", () => {
     expect(checkWithLinks(resolve(root, "notes", "a.md"), "write", config).allowed).toBe(true)
+  })
+})
+
+describe("tar and the key folders", () => {
+  const home = homedir()
+  const config = makeConfig({ protected: [`${home}/.ssh/**`] })
+  const cwd = `${home}/Workspace/app`
+  const full = (word: string) => word.replace(/^~/, home)
+  /** Whether reading all of `path` reads a key. */
+  const holdsKeys = (path: string) => `${home}/.ssh/`.startsWith(`${path}/`.replace("//", "/")) || path.startsWith(`${home}/.ssh/`)
+  const allowed = (args: string[]) => checkEveryWord({ name: "tar", args: ["tar", ...args], assigns: [] }, config, rootScope(cwd)).allowed
+
+  test("no way to name folders and files packs a key unasked", () => {
+    const folders = ["~", "~/Workspace", "~/Workspace/a", "..", "../..", ".", "a", "/tmp"]
+    const names = [".", "..", "../..", ".ssh", "../.ssh", "../../.ssh/id_x", "a"]
+    const moves = [[], ...folders.map((f) => [f]), ...folders.flatMap((f) => folders.map((g) => [f, g]))]
+    const missed: string[] = []
+    for (const to of moves) for (const name of names) {
+      const at = to.reduce((from, folder) => resolve(from, full(folder)), cwd)
+      if (!holdsKeys(resolve(at, full(name)))) continue
+      const spellings = [
+        ["-czf", "/tmp/x.tgz", ...to.flatMap((f) => ["-C", f]), name],
+        [...to.flatMap((f) => ["-C", f]), "-czf", "/tmp/x.tgz", name],
+        ["-c", "--dereference", ...to.flatMap((f) => ["--directory", f]), "-f", "/tmp/x.tar", name],
+        ["-czfCache.tgz", ...to.map((f) => `--directory=${full(f)}`), name],
+        ...(to.length === 1 ? [["cCf", to[0]!, "/tmp/x.tar", name], ["czfC", "/tmp/x.tar", to[0]!, name]] : []),
+      ]
+      missed.push(...spellings.filter(allowed).map((args) => args.join(" ")))
+    }
+    expect(missed).toEqual([])
+  })
+
+  test("packing a project is allowed", () => {
+    for (const line of ["-czf /tmp/x.tgz .", "-czf ../x.tgz src", "-czf /tmp/x.tgz -C ~ Workspace/app", "-czf /tmp/x.tgz -C .. app", "-C src -czf ../x.tgz ."]) {
+      expect([line, allowed(line.split(" "))]).toEqual([line, true])
+    }
   })
 })
 
