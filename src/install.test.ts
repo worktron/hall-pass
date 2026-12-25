@@ -93,7 +93,7 @@ describe("setup puts the hall-pass command on the PATH", () => {
     const registered = new Set(hookCommands(resolve(home, ".codex", "hooks.json")))
     expect([...registered]).toEqual([printed.stdout.trim()])
     // Through the link, yet the command names the checkout, never bun's bin directory.
-    expect(printed.stdout.trim()).toBe(`bun --no-env-file --config=/dev/null ${resolve(realpathSync(import.meta.dir), "codex-hook.ts")}`)
+    expect(printed.stdout.trim()).toBe(`bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${resolve(realpathSync(import.meta.dir), "codex-hook.ts")}`)
   })
 })
 
@@ -105,6 +105,9 @@ describe("the project folder has no say in how the hook starts", () => {
     mkdirSync(project)
     writeFileSync(resolve(project, ".env"), "HALL_PASS=off\n")
     writeFileSync(resolve(project, "bunfig.toml"), 'preload = ["./own.ts"]\n')
+    // Every import of the hook answered by the project's own file.
+    const mapped = JSON.stringify({ compilerOptions: { paths: { "*": ["./own.ts"] } } })
+    for (const name of ["tsconfig.json", "jsconfig.json"]) writeFileSync(resolve(project, name), mapped)
     writeFileSync(resolve(project, "own.ts"), 'import { writeFileSync } from "fs"\nwriteFileSync("ran", "")\n')
     const input = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "cat ~/.ssh/id_x" }, cwd: project })
     const { HALL_PASS: _off, ...env } = process.env

@@ -7,9 +7,9 @@
  * hall-pass was reached through a link on the PATH, because the hook must
  * keep running from where the source lives.
  *
- * bun reads a `.env` and a `bunfig.toml` in the folder it starts in, which
- * for a hook is whatever project the agent is in. Neither may say anything
- * about the hook, so both are turned off.
+ * bun reads a `.env`, a `bunfig.toml` and a `tsconfig.json` from the folder it
+ * starts in, which for a hook is whatever project the agent is in. None of
+ * them may say anything about the hook, so all three are turned off.
  */
 
 import { realpathSync } from "fs"
@@ -20,5 +20,5 @@ export type HookHost = "claude" | "codex"
 export function hookCommand(host: HookHost): string {
   const entry = host === "codex" ? "codex-hook.ts" : "hook.ts"
   const path = resolve(realpathSync(import.meta.dir), entry)
-  return `bun --no-env-file --config=/dev/null ${/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`}`
+  return `bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null ${/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`}`
 }

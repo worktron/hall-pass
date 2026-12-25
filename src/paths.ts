@@ -180,17 +180,14 @@ function isWritten(name: string, args: string[], i: number): boolean {
 }
 
 /**
- * Where tar's `-C <folder>` sits, and the folders it could be, when tar packs
- * only the names written after it: one -C, no list of names in a file, and
- * nothing a variable holds. Null otherwise, and the folder counts as read whole.
+ * Where the folder sits in `tar -czf <archive> -C <folder> <names>`, and the
+ * folders it could be: that one plain form packs only the names. Any other
+ * spelling is null, and the folder counts as read whole.
  */
-function packedFrom(args: string[], scope?: Scope): { at: number; folders: string[] } | null {
-  const at = args.findIndex((a) => /^(?:-[a-zA-Z]*C|--directory|--cd)$/.test(a)) + 1
-  const folder = args[at]
-  if (at === 0 || !folder || !readsFolders("tar", args)) return null
-  if (args.slice(at + 1).some((a) => /^-[a-zA-Z]*[CT]|^--(?:directory|cd|files-from)/.test(a)) || args.slice(1, at).some((a) => /^-[a-zA-Z]*T|^--files-from/.test(a))) return null
-  if (args.slice(at).some((a) => /[$\s]/.test(a)) || !(scope?.places || /^[~/]/.test(folder))) return null
-  return { at, folders: filesNamed(folder, scope) }
+function packedFrom([, options, , move, folder, ...names]: string[], scope?: Scope): { at: number; folders: string[] } | null {
+  const plain = /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
+  if (!plain || !folder || /[$\s]/.test(folder) || !(scope?.places || /^[~/]/.test(folder))) return null
+  return { at: 4, folders: filesNamed(folder, scope) }
 }
 
 /** The words of a `gh` command that are files it sends; the others are names, text and addresses. */
@@ -221,7 +218,7 @@ export function checkEveryWord({ name, args }: CommandInfo, config: HallPassConf
     if (i === script && !(i === lastOperand && looksLikePath(word) && isThere(expandTilde(word)))) continue
     if (i === 0 || (onlyWritten && !isWritten(name, args, i)) || (uploads && !uploads(i)) || /[$\s]|:\/\//.test(word) || TEXT_OPTION.test(args[i - 1] ?? "")) continue
     const operation = isWritten(name, args, i) ? "write" : "read"
-    for (const file of packed && i > packed.at && !word.startsWith("-") ? filesNamed(word, { places: packed.folders }) : []) {
+    for (const file of packed && i > packed.at ? filesNamed(word, { places: packed.folders }) : []) {
       const decision = checkFilePath(file, "read", config)
       const held = decision.allowed ? protectedInside(file, config) : decision
       if (held) return held

@@ -938,10 +938,10 @@ export const INSPECTORS: Record<string, Inspector> = {
   docker: (cmdInfo, ctx) => {
     const args = cmdInfo.args
     // A database client in a container changes the same data as one outside it.
-    const client = commandInContainer(args)
-    if (client[0] && ctx.dbClients.has(client[0].split("/").pop()!)) {
-      const judged = ctx.evaluate(named(client, [], cmdInfo))
-      if (judged.decision === "prompt" && client.length > 1) return judged
+    for (const words of commandsInContainer(args)) {
+      if (words.length === 1 || !ctx.dbClients.has(words[0]!.split("/").pop()!)) continue
+      const judged = ctx.evaluate(named(words, [], cmdInfo))
+      if (judged.decision === "prompt") return judged
     }
     if (args.length < 2) return allow("docker: no subcommand")
     const subcmd = args[1]!
@@ -2092,20 +2092,22 @@ function otherShell(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult {
   return judged.decision === "prompt" ? judged : unknown(cmdInfo.name)
 }
 
-/** Options of docker's exec and run that take no value. */
-const DOCKER_SWITCH = /^(?:-[itdPTq]+|--(?:rm|init|interactive|tty|no-tty|detach|privileged|read-only|publish-all|no-deps|no-healthcheck|oom-kill-disable|sig-proxy|service-ports|use-aliases|build|quiet|quiet-pull|remove-orphans|disable-content-trust))$/
+/** Options of docker's exec and run before the container or image, in the spellings whose value is known to be the next word, or to be none. */
+const DOCKER_SWITCH = /^(?:-[itdT]+|--(?:rm|init|interactive|tty|detach|no-deps))$/
+const DOCKER_VALUE = /^(?:-[uewpv]|--(?:user|env|env-file|workdir|publish|volume|name|network|platform))$/
 
-/** The command `docker exec` or `docker run` starts in a container: the words after the container or image, or from the entry point on. */
-function commandInContainer(args: string[]): string[] {
-  for (let i = args.findIndex((a, at) => at > 0 && /^(?:exec|run)$/.test(a)) + 1; i > 0 && i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === "--") return args.slice(i + 2)
-    if (!arg.startsWith("-")) return args.slice(i + 1)
-    if (arg.startsWith("--entrypoint")) return [arg.split("=")[1] ?? "", ...args.slice(i + 1)].filter(Boolean)
-    // `-u root` and `-itu root` take the next word; `-uroot` and `--user=root` hold their value.
-    if (!DOCKER_SWITCH.test(arg) && /^(?:-[itdPTq]*[a-zA-Z]|--[^=]+)$/.test(arg)) i++
+/** The commands `docker exec` or `docker run` may start in a container: from each word on that is not surely a name or an option's value. */
+function commandsInContainer(args: string[]): string[][] {
+  const verb = args.findIndex((a, i) => i > 0 && /^(?:exec|run)$/.test(a))
+  if (verb < 0) return []
+  let at = verb + 1
+  const names = new Set<number>()
+  while (DOCKER_SWITCH.test(args[at] ?? "") || DOCKER_VALUE.test(args[at] ?? "")) {
+    if (DOCKER_VALUE.test(args[at]!)) names.add(++at)
+    at++
   }
-  return []
+  if (!args[at]?.startsWith("-")) names.add(at)
+  return args.flatMap((arg, i) => (i > verb && !names.has(i) ? [[arg.replace(/^--entrypoint=/, ""), ...args.slice(i + 1)]] : []))
 }
 
 /** The answer for the commands of a shell's inline script. */

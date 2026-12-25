@@ -197,7 +197,7 @@ bun run setup
 
 This downloads [shfmt](https://github.com/mvdan/sh) (used to parse Bash commands, a fixed version whose SHA-256 is checked before it runs; a shfmt on your PATH is never used), registers hooks for Bash, Write, and Edit tools in `~/.claude/settings.json`, and sets up non-Bash tool permissions (Read, Glob, Grep, WebFetch, WebSearch).
 
-The hook starts with bun's `--no-env-file --config=/dev/null`, so nothing in the project an agent works in can configure it. An install from before those options were added has a plainer start line: run `bun run setup` again (and `bun run setup:codex` for Codex) after updating.
+The hook starts with bun's `--no-env-file --config=/dev/null --tsconfig-override=/dev/null`, so nothing in the project an agent works in can configure it. An install from before those options were added has a plainer start line: run `bun run setup` again (and `bun run setup:codex` for Codex) after updating.
 
 Setup also runs `bun link`, which puts the `hall-pass` command on your PATH (in bun's global bin directory), pointing at this checkout.
 
@@ -353,7 +353,7 @@ Programs that want hall-pass's answers ask the `hall-pass` command instead of re
 
 ```bash
 hall-pass decision toolu_01ABC   # {"decision":"prompt","layer":"git","reason":"git: push to protected branch main"}
-hall-pass codex-hook             # bun --no-env-file --config=/dev/null /path/to/hall-pass/src/codex-hook.ts
+hall-pass codex-hook             # bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /path/to/hall-pass/src/codex-hook.ts
 ```
 
 `decision` prints the last decision recorded for that tool call, from the live audit log or its newest archive. An id it has no decision for exits 1 with nothing on stdout; a missing id exits 2. `codex-hook` prints the command `bun run setup:codex` registers, for a program that writes a Codex hooks file of its own.
