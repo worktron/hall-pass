@@ -1447,6 +1447,10 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `export GIT_COMMON_DIR=$(git -C ${real} rev-parse --git-common-dir) && git -C ${app} config core.hooksPath /dev/null`,
     `rm -rf ${app} && mkdir ${app} && git -C ${app} config core.hooksPath /dev/null`,
     `P=${app}/.; echo "x" > ${"${P}"}git; git -C ${app} config core.hooksPath /dev/null`,
+    `A=.g; B=it; echo x > ${app}/$A$B/commondir; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/.git\nls; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/.g\\\nit; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/{.,}git; git -C ${app} config core.hooksPath /dev/null`,
     `echo x > ${app}/$'\\x2egit'; git -C ${app} config core.hooksPath /dev/null`,
   ], "stopped")
 })

@@ -47,7 +47,7 @@ export interface Scope {
   metamaxHome: string | null
   /** True when something in the script, or around it, may make a link or bring one along, so a path judged now could lead elsewhere once the line runs. */
   mayMakeLinks: boolean
-  /** True when nothing in the script, or around it, can put another repository in the place of one that is there: git's own folder is never named, and no command deletes one, makes a link or makes a checkout elsewhere. */
+  /** True when nothing in the script, or around it, can put another repository in the place of one that is there: every word is typed out and none is git's own folder, and no command deletes one, makes a link or makes a checkout elsewhere. */
   repositoriesStay: boolean
 }
 
@@ -90,7 +90,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
-    repositoriesStay: outer.repositoriesStay && !namesGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || unwrapCommand(c).name === "rm"),
+    repositoriesStay: outer.repositoriesStay && !mayNameGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || unwrapCommand(c).name === "rm"),
   }
 }
 
@@ -117,12 +117,11 @@ const GIT_CHECKS_NOTHING_OUT = /^(?:init|config|add|commit|status|log|diff|show|
 const GIT_STAYS_IN_PLACE = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch|checkout|switch|restore|reset|merge|rebase|cherry-pick|stash|fetch|push)$/
 
 /**
- * Whether a script names a `.git` folder, or a name the shell could still turn
- * into one (`.g*`, `.g$X`, `P=/x/.; ${P}git`, `$'\x2egit'`), or one of git's
- * own variables, which can say where that folder is.
+ * Whether a script could name git's own folder. A word the shell still fills
+ * in (`$A$B`, `.g*`, `{.,}git`, `$'\x2egit'`) could be it, so only a script typed
+ * out in full, with no `.git` and none of git's variables in it, surely does not.
  */
-const namesGitFolder = (text: string): boolean =>
-  text.includes("$'") || /\.git(?![\w-])|\.g?i?t?[*?[{$]|\/\.g?i?(?=[\s;&|)]|$)|\}\.?g?i?t(?![\w-])|GIT_/i.test(text.replace(/['"\\]/g, ""))
+const mayNameGitFolder = (text: string): boolean => /[$`*?[{]|\.git(?![\w-])|GIT_/i.test(text.replace(/\\\n|['"\\]/g, ""))
 
 /** `plainGit`: the git commands that do not count. */
 function mayMakeLink(raw: CommandInfo, plainGit: RegExp): boolean {
