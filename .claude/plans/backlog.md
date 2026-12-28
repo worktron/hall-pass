@@ -120,3 +120,12 @@ Done when: tests cover each tool's allowed forms and one form of each that stays
 Do not touch: `magick`, `adb`, `az`, `beeline` (ticket image-android-azure-beeline-commands); `tmux`, which runs any command.
 Needs: nothing.
 Touches: src/safelist.ts, src/inspectors.ts, their tests.
+
+## weekly-counts-codex-apart · The weekly report counts Codex apart from Claude
+Written by: hall-pass/hall-pass-weekly-checkin
+
+Goal: the weekly rates say how often the user was interrupted. `bun run stats --weekly` counts every host together. In the week of 21 to 28 Dec, 88,457 of the 417,871 calls were Codex's (634 of 157,528 the week before), and 137 of the 433 "prompts" were too. hall-pass cannot ask a question in Codex (src/codex.ts): those were warnings or refusals. For Claude alone the prompts were 0.90 per 1,000 calls against 0.76, and Claude Code's own prompts 1.11 against 1.12, where the report printed 0.88 against 1.1. Entries carry `host: "codex"`. Show Claude and Codex in separate columns or sections, call Codex's "warned" and "refused", and base each rate on its own host's calls.
+Done when: a test with entries of both hosts shows each counted apart and the prompt rate taken over Claude's calls only, and `bun run stats --weekly --until 2026-12-28T09:00:00` prints 296 prompts for Claude this week and 120 last week.
+Do not touch: what is logged.
+Needs: nothing.
+Touches: src/weekly.ts, src/weekly.test.ts, README.md.
