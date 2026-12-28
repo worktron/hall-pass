@@ -47,11 +47,13 @@ export interface Scope {
   metamaxHome: string | null
   /** True when something in the script, or around it, may make a link or bring one along, so a path judged now could lead elsewhere once the line runs. */
   mayMakeLinks: boolean
+  /** True when nothing in the script, or around it, can put another repository in the place of one that is there: git's own folder is never named, and no command makes a link or a checkout elsewhere. */
+  repositoriesStay: boolean
 }
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, repositoriesStay: true }
 }
 
 /**
@@ -87,7 +89,8 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
-    mayMakeLinks: outer.mayMakeLinks || commands.some(mayMakeLink),
+    mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
+    repositoriesStay: outer.repositoriesStay && !namesGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE)),
   }
 }
 
@@ -105,12 +108,19 @@ export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, 
 const MAKES_NO_LINK = new Set([
   "cd", "chdir", "pushd", "popd", "pwd", "mkdir", "touch", "rm", "rmdir", "chmod", "tee", "sed", "echo", "printf", "cat", "head", "tail", "wc", "ls", "stat", "file",
   "grep", "egrep", "fgrep", "rg", "awk", "jq", "cut", "tr", "sort", "uniq", "diff", "basename", "dirname", "date", "sleep", "test", "[", "true", "false", ":",
-  "export", "set", "setopt", "unset", "exit", "bun", "node", "python3",
+  "export", "set", "setopt", "unset", "exit",
 ])
 /** git commands that check nothing out: a link the repository tracks would arrive with its files. */
 const GIT_CHECKS_NOTHING_OUT = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch)$/
 
-function mayMakeLink(raw: CommandInfo): boolean {
+/** git commands that change files and history in the repository they stand in, never which repository that is. */
+const GIT_STAYS_IN_PLACE = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch|checkout|switch|restore|reset|merge|rebase|cherry-pick|stash|fetch|push)$/
+
+/** Whether a script names a `.git` folder, or a name the shell could still turn into one: `x/.git`, `.g*`, `.g$X`. */
+const namesGitFolder = (text: string): boolean => /\.(?:git(?![\w-])|g?i?t?[*?[{$])/i.test(text.replace(/['"\\]/g, ""))
+
+/** `plainGit`: the git commands that do not count. */
+function mayMakeLink(raw: CommandInfo, plainGit: RegExp): boolean {
   const { name, args, path } = unwrapCommand(raw)
   if (path !== undefined && !/^\/(?:usr\/)?bin\/[\w[]+$/.test(path)) return true
   // A plain cp follows a link; with -R, -P or -a it copies the link itself.
@@ -118,7 +128,7 @@ function mayMakeLink(raw: CommandInfo): boolean {
   if (name === "git") {
     const words = args.slice(1)
     while (words[0]?.startsWith("-")) words.splice(0, /^-[Cc]$/.test(words[0]) ? 2 : 1)
-    return !GIT_CHECKS_NOTHING_OUT.test(words[0] ?? "")
+    return !plainGit.test(words[0] ?? "")
   }
   return name !== "" && !MAKES_NO_LINK.has(name)
 }

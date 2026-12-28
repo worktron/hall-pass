@@ -1400,6 +1400,7 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `git clone -q ${real} ${pad}/c && echo A=1 > ${pad}/c/.env`,
     `bash -c 'ln -s ${real} ${pad}/l'; echo A=1 > ${pad}/l/.env`,
     `ln -s ${real} ${pad}/l && bash -c 'echo A=1 > ${pad}/l/.env'`,
+    `bun ${pad}/swap.ts && echo A=1 > ${app}/.env`,
   ], "stopped")
   expectEach("keys and git's settings there still stop", [`echo x > ${app}/key.pem`, `echo x > ${app}/.git/config`, `echo x > ${app}/credentials.json`], "stopped")
 
@@ -1420,6 +1421,8 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `git -C ${app} -c ${OFF} commit -m x`,
     `cd ${app} && git add -A && git -c ${OFF} commit -qm x`,
     `git -C ${app} config core.hooksPath /dev/null`,
+    `git -C ${app} config --local core.hooksPath /dev/null`,
+    `cd ${app} && git switch -q -c proof && echo x > .gitignore && git -c ${OFF} commit -qam x && git log -1`,
   ], "allowed")
   expectEach("hooks stay on everywhere else", [
     `git -c ${OFF} commit -m x`,
@@ -1432,7 +1435,13 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `git -C ${app} -c ${OFF} push origin dev`,
     `git -C ${app} -c core.hooksPath=/tmp/hooks commit -m x`,
     `git -C ${app} config --global core.hooksPath /dev/null`,
+    ...["--glob", "--sys", `-f${real}/.git/config`, `--fil=${real}/x`].map((where) => `git -C ${app} config ${where} core.hooksPath /dev/null`),
     `rm -rf ${app} && ln -s ${real} ${app} && git -C ${app} -c ${OFF} commit -m x`,
+    `for i in 1 2; do git -C ${app} -c ${OFF} commit -m x; rm -rf ${app}; ln -s ${real} ${app}; done`,
+    `rm -rf ${app} && git -C ${real} worktree add ${app} && git -C ${app} config core.hooksPath /dev/null`,
+    `bun ${pad}/swap.ts && git -C ${app} config core.hooksPath /dev/null`,
+    ...[".git", '.g"it"', ".gi*"].map((name) => `rm -rf ${app}/${name}; echo "gitdir: x" > ${app}/f; git -C ${app} config core.hooksPath /dev/null`),
+    `echo ${real}/.git > ${app}/.git/commondir; git -C ${app} config core.hooksPath /dev/null`,
     `GIT_DIR=${real}/.git git -C ${app} -c ${OFF} commit -m x`,
   ], "stopped")
 })

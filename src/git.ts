@@ -34,6 +34,8 @@ export interface GitRepo {
   earlier?: string[][][]
   /** Each of those has worked by the time this one runs (stopsAtFailure); otherwise a switch may have failed. */
   allWorked?: boolean
+  /** The repository found there now is the one the command will meet (Scope.repositoriesStay). */
+  stays?: boolean
 }
 
 /**
@@ -257,13 +259,10 @@ function hooksPathAllowed(value: string, location: RepoLocation): { ok: true } |
 /**
  * Whether `core.hooksPath=/dev/null`, which runs no hooks at all, is set on a
  * repository that is a throwaway whole. Not for a push, which leaves it, nor
- * once the line may have put another repository in its place.
+ * on a line that may put another repository in its place.
  */
 function hooksOffAllowed(value: string, subcommand: string, location: RepoLocation, repo?: GitRepo): boolean {
-  if (value !== "/dev/null" || subcommand === "push" || !location.dir) return false
-  const replaced = (repo?.earlier ?? []).flat().some((words) =>
-    /^(?:ln|mv|rsync)$/.test(words[0] ?? "") || words.includes("worktree") || (words[0] === "cp" && words.some((w) => /^-[a-zA-Z]*[RrPa]|^--/.test(w))))
-  return !replaced && isThrowawayRepository(location.dir)
+  return value === "/dev/null" && subcommand !== "push" && repo?.stays === true && !!location.dir && isThrowawayRepository(location.dir)
 }
 
 /** Every `core.hooksPath` value that `metamax.json`'s `worktreeSetup` commands set, normalized. */
@@ -398,10 +397,12 @@ function checkKnownSettings(
       }
       if (setsProgram(key, value)) {
         // The repo's own hook directory, written into this repository
-        // (not --global/--system/--file, which would reach every repo).
-        const wide = flags.find((f) => ["--global", "--system", "--file", "-f", "--blob"].includes(f) || f.startsWith("--file="))
+        // (not --global/--system/--file, which would reach every repo). git
+        // takes those shortened and joined too (`--glob`, `-f<file>`), so
+        // any option but the plain ones counts.
+        const wide = flags.find((f) => !/^--(?:local|worktree|add|replace-all)$/.test(f))
         const verdict = key !== "core.hookspath" ? { ok: false as const, why: "it can run a program" }
-          : wide ? { ok: false as const, why: `${wide} reaches beyond this repository` } : hooksPathAllowed(value, location)
+          : wide ? { ok: false as const, why: `${wide} may reach beyond this repository` } : hooksPathAllowed(value, location)
         if (verdict.ok || (key === "core.hookspath" && !wide && hooksOffAllowed(value, subcommand, location, repo))) return safe
         return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}" (${verdict.why})`)
       }
