@@ -45,11 +45,13 @@ export interface Scope {
    * outside metamax. wrappers.ts reads it to know metamax's heavy-run script.
    */
   metamaxHome: string | null
+  /** True when something in the script, or around it, may make a link or bring one along, so a path judged now could lead elsewhere once the line runs. */
+  mayMakeLinks: boolean
 }
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false }
 }
 
 /**
@@ -85,6 +87,7 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
+    mayMakeLinks: outer.mayMakeLinks || commands.some(mayMakeLink),
   }
 }
 
@@ -96,6 +99,28 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
  */
 export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, landingEvals?: ReadonlySet<object>): string | null {
   return outer !== null && !writesVariable("METAMAX_HOME", ast, text, outer, landingEvals) ? outer : null
+}
+
+/** Commands that never leave a link where a file is looked for. Any other command may (`ln`, `mv`, `tar -x`, `rsync`, a script). */
+const MAKES_NO_LINK = new Set([
+  "cd", "chdir", "pushd", "popd", "pwd", "mkdir", "touch", "rm", "rmdir", "chmod", "tee", "sed", "echo", "printf", "cat", "head", "tail", "wc", "ls", "stat", "file",
+  "grep", "egrep", "fgrep", "rg", "awk", "jq", "cut", "tr", "sort", "uniq", "diff", "basename", "dirname", "date", "sleep", "test", "[", "true", "false", ":",
+  "export", "set", "setopt", "unset", "exit", "bun", "node", "python3",
+])
+/** git commands that check nothing out: a link the repository tracks would arrive with its files. */
+const GIT_CHECKS_NOTHING_OUT = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch)$/
+
+function mayMakeLink(raw: CommandInfo): boolean {
+  const { name, args, path } = unwrapCommand(raw)
+  if (path !== undefined && !/^\/(?:usr\/)?bin\/[\w[]+$/.test(path)) return true
+  // A plain cp follows a link; with -R, -P or -a it copies the link itself.
+  if (name === "cp") return args.slice(1).some((a) => a.startsWith("-") && !/^-[finpvX]+$/.test(a))
+  if (name === "git") {
+    const words = args.slice(1)
+    while (words[0]?.startsWith("-")) words.splice(0, /^-[Cc]$/.test(words[0]) ? 2 : 1)
+    return !GIT_CHECKS_NOTHING_OUT.test(words[0] ?? "")
+  }
+  return name !== "" && !MAKES_NO_LINK.has(name)
 }
 
 function placesOf(start: string[] | null, ast: unknown, commands: CommandInfo[]): string[] | null {

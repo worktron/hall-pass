@@ -60,7 +60,7 @@ function touches(name: string, path: string, operation: "read" | "write", ctx: E
   const landings = landingsIn(path, ctx.scope)
   if (!landings) return /^[^$]*(?:\$\w+[^$]*)+$/.test(path) && !opaque(path, ctx) ? allow(`${name}: a file held in a variable`) : unknown(name)
   for (const landing of landings) {
-    const decision = checkFilePath(landing, operation, ctx.config)
+    const decision = checkFilePath(landing, operation, ctx.config, ctx.scope)
     if (!decision.allowed) return { decision: "prompt", reason: `path-blocked: ${name} ${decision.reason}`, message: `"${name}" targets ${decision.reason}`, hard: true }
   }
   return allow(`${name}: ${operation}s an unprotected file`)

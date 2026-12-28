@@ -154,6 +154,17 @@ export function isTopOfSameRepository(dir: string, home: string): boolean {
   return common !== null && common === gitCommonDir(home)
 }
 
+/**
+ * True when `dir` is in a repository that lives in a throwaway folder whole:
+ * its files, and the git directory its commits and settings go to. A worktree
+ * under /tmp of a repository elsewhere is not one.
+ */
+export function isThrowawayRepository(dir: string): boolean {
+  const top = gitTopLevel(dir)
+  const common = top && gitCommonDir(dir)
+  return !!top && !!common && isInsideScratchDir(top) && isInsideScratchDir(common)
+}
+
 /** The repository's shared git directory (the main checkout's `.git`), canonical; null outside one. */
 function gitCommonDir(dir: string): string | null {
   const out = gitQuery(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])

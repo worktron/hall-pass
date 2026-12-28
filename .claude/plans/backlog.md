@@ -94,15 +94,6 @@ Do not touch: metamax's repository; how hall-pass is installed and switched; the
 Needs: nothing.
 Touches: src/paths.ts, src/decide.ts, their tests, README.md.
 
-## throwaway-env-and-hooks · Writing a .env file or switching git hooks off in a throwaway folder does not prompt
-Written by: hall-pass/hall-pass-weekly-checkin
-
-Goal: fewer interruptions. In the week of 21 to 28 Dec, about 58 of Claude's 296 hall-pass prompts were for work in throwaway folders (the OS temp folder, /tmp, a session's `scratchpad`): 38 for writing, copying onto, editing or deleting a `.env` or `.env.*` file there (29 ran, 23 sessions), and about 20 for `core.hooksPath=/dev/null` on a git repository there (18 ran, 7 sessions). Both are hard stops, so they prompt in auto mode too. The `.env` count comes from the paths named in each logged command, so it is approximate. Nothing in a throwaway folder is a real environment file or a repository whose hooks guard a landing. Let both through when the file, or the repository, is certainly inside a throwaway folder (src/repo.ts, `isInsideScratchDir`), links followed; when that cannot be told, keep today's prompt.
-Done when: tests show a Write, an Edit, a redirect, `cp`, `sed -i` and `rm` on a `.env` in a scratchpad folder allowed, and `git -c core.hooksPath=/dev/null commit` in a repository there allowed; the same on a real checkout still prompts, and so does a link in a throwaway folder that leads to a real `.env` and a git worktree there that belongs to a real repository, where the hooks setting is written to the shared config. A replay of the 21 to 28 Dec audit files says how many recorded prompts change.
-Do not touch: the protected patterns (keys, `secret*`, `*.pem`); any `core.hooksPath` value other than /dev/null.
-Needs: nothing.
-Touches: src/paths.ts, src/git.ts, src/repo.ts, their tests, README.md.
-
 ## git-in-throwaway-copies · Discarding changes in a throwaway copy, and a merge that only prints, are allowed
 Written by: hall-pass/hall-pass-weekly-checkin
 

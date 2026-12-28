@@ -9,7 +9,8 @@
  *
  * Two rules look past the command line at the repository it runs in (see
  * repo.ts): setting `core.hooksPath` is allowed when the value is the repo's
- * own hook directory, and a push to a protected branch name is allowed when
+ * own hook directory, or /dev/null in a repository that is a throwaway whole,
+ * and a push to a protected branch name is allowed when
  * the remote is a local path. Both need to know where the command runs: the hook's cwd,
  * adjusted by any `-C`. Without that (no cwd, a `$VAR` in `-C`) the
  * conservative rule stands.
@@ -19,7 +20,7 @@ import { resolve, isAbsolute, posix } from "path"
 import { existsSync, statSync } from "fs"
 import { isHarmlessProgram } from "./injection.ts"
 import { braces } from "./paths.ts"
-import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, readWorktreeSetup } from "./repo.ts"
+import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, isThrowawayRepository, readWorktreeSetup } from "./repo.ts"
 
 export type GitDecision =
   | { safe: true }
@@ -253,6 +254,18 @@ function hooksPathAllowed(value: string, location: RepoLocation): { ok: true } |
   return no(`${rel} is neither ${REPO_HOOKS_DIR} nor the hook directory metamax.json's worktreeSetup sets`)
 }
 
+/**
+ * Whether `core.hooksPath=/dev/null`, which runs no hooks at all, is set on a
+ * repository that is a throwaway whole. Not for a push, which leaves it, nor
+ * once the line may have put another repository in its place.
+ */
+function hooksOffAllowed(value: string, subcommand: string, location: RepoLocation, repo?: GitRepo): boolean {
+  if (value !== "/dev/null" || subcommand === "push" || !location.dir) return false
+  const replaced = (repo?.earlier ?? []).flat().some((words) =>
+    /^(?:ln|mv|rsync)$/.test(words[0] ?? "") || words.includes("worktree") || (words[0] === "cp" && words.some((w) => /^-[a-zA-Z]*[RrPa]|^--/.test(w))))
+  return !replaced && isThrowawayRepository(location.dir)
+}
+
 /** Every `core.hooksPath` value that `metamax.json`'s `worktreeSetup` commands set, normalized. */
 function manifestHooksPaths(top: string): Set<string> {
   const paths = new Set<string>()
@@ -347,6 +360,7 @@ function checkKnownSettings(
     const key = (eq === -1 ? config : config.slice(0, eq)).toLowerCase()
     const value = eq === -1 ? "" : config.slice(eq + 1)
     if (setsProgram(key, value)) {
+      if (key === "core.hookspath" && hooksOffAllowed(value, subcommand, location, repo)) continue
       const verdict = key === "core.hookspath" ? hooksPathAllowed(value, location) : { ok: false as const, why: "it can run a program" }
       if (!verdict.ok) return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
     }
@@ -388,7 +402,7 @@ function checkKnownSettings(
         const wide = flags.find((f) => ["--global", "--system", "--file", "-f", "--blob"].includes(f) || f.startsWith("--file="))
         const verdict = key !== "core.hookspath" ? { ok: false as const, why: "it can run a program" }
           : wide ? { ok: false as const, why: `${wide} reaches beyond this repository` } : hooksPathAllowed(value, location)
-        if (verdict.ok) return safe
+        if (verdict.ok || (key === "core.hookspath" && !wide && hooksOffAllowed(value, subcommand, location, repo))) return safe
         return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}" (${verdict.why})`)
       }
     }

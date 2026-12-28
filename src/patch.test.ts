@@ -92,9 +92,9 @@ describe("checkPatch", () => {
   test("a write through a link is a write to the file it leads to", async () => {
     const root = mkdtempSync(join(tmpdir(), "hall-pass-patch-"))
     try {
-      symlinkSync(".env", join(root, "notes.txt"))
+      symlinkSync("key.pem", join(root, "notes.txt"))
       const files = parseApplyPatch(`*** Begin Patch\n*** Update File: ${join(root, "notes.txt")}\n+FOO=1\n*** End Patch`)!
-      expect(checkPatch(files, await getConfig())).toMatchObject({ ok: false, reason: expect.stringContaining("**/.env") })
+      expect(checkPatch(files, await getConfig())).toMatchObject({ ok: false, reason: expect.stringContaining("**/*.pem") })
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
 
