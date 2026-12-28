@@ -111,3 +111,12 @@ Done when: tests show the three discards allowed in a scratchpad repository, rea
 Do not touch: `git clean`, pushes, branch deletion.
 Needs: nothing.
 Touches: src/git.ts, src/git.test.ts, README.md.
+
+## simulator-image-sound-commands · The safe forms of simctl, devicectl, app-kit web drive, cwebp, afconvert, afinfo and setopt are recognized
+Written by: hall-pass/hall-pass-weekly-checkin
+
+Goal: fewer passes to the auto-mode classifier. In the week of 21 to 28 Dec these names were behind "unknown commands in pipeline" about 1,300 times: `simctl` 449 (39 sessions; 19 the week before), `app-kit` 271 and 66 more by full path (nearly all `app-kit web drive http://127.0.0.1:<port>`), `setopt` 159 (`nonomatch`, `noglob`), `cwebp` 150 (one session, always beside `magick`), `devicectl` 126 (26 sessions; mostly `device info`), `afconvert` 52, `afinfo` 39. Allow: `xcrun simctl list`, `io … screenshot|recordVideo` (the file judged as a write), `launch`, `terminate` and `install` on a simulator; `xcrun devicectl list devices` and `device info …`; `app-kit web drive` on a local address only; `setopt nonomatch|noglob`; `afinfo`; `cwebp` and `afconvert`, their output file judged like `cp` onto that path. Settle in the plan whether `simctl spawn` is judged by the command it runs, and what `web drive` can run from the script it is given. Forms that change a real device (`devicectl device install|copy to`) or erase a simulator stay unknown.
+Done when: tests cover each tool's allowed forms and one form of each that stays a pass or is judged as a write, and a replay of the 21 to 28 Dec audit files shows the unknown count for these names falling.
+Do not touch: `magick`, `adb`, `az`, `beeline` (ticket image-android-azure-beeline-commands); `tmux`, which runs any command.
+Needs: nothing.
+Touches: src/safelist.ts, src/inspectors.ts, their tests.
