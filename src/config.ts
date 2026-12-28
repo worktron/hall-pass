@@ -30,6 +30,8 @@ export interface HallPassConfig {
     exempt_public_ssh?: string[];
     /** Read-only patterns that let a file be copied elsewhere: RULE_FILES and the running copy. Derived. */
     copyable?: string[];
+    /** Read-only patterns that do not hold for a file surely inside a throwaway folder (inThrowaway in paths.ts). Derived like the ones above. */
+    loose_in_throwaway?: string[];
   };
   /**
    * keep_days: rotated archives dated more than this many days back are
@@ -117,6 +119,7 @@ export const DEFAULT_CONFIG: HallPassConfig = {
     protected: DEFAULT_PROTECTED_PATHS,
     read_only: [...DEFAULT_READ_ONLY_PATHS, ...RULE_FILES],
     copyable: RULE_FILES,
+    loose_in_throwaway: DEFAULT_READ_ONLY_PATHS,
     no_delete: [],
     exempt_tracked_source_code: DEFAULT_EXEMPT_TRACKED_SOURCE_CODE,
     exempt_public_ssh: DEFAULT_EXEMPT_PUBLIC_SSH,
@@ -155,6 +158,7 @@ function expandConfigPaths(config: HallPassConfig): HallPassConfig {
       exempt_tracked_source_code: config.paths.exempt_tracked_source_code,
       exempt_public_ssh: config.paths.exempt_public_ssh?.map(expandTilde),
       copyable: config.paths.copyable?.map(expandTilde),
+      loose_in_throwaway: config.paths.loose_in_throwaway?.map(expandTilde),
     },
     audit: {
       ...config.audit,
@@ -207,6 +211,7 @@ function mergeConfig(defaults: HallPassConfig, user: Table): HallPassConfig {
       exempt_tracked_source_code: defaults.paths.exempt_tracked_source_code?.filter((p) => !isProtected.includes(p)),
       exempt_public_ssh: defaults.paths.exempt_public_ssh?.filter((p) => !isProtected.includes(p)),
       copyable: defaults.paths.copyable?.filter((p) => !texts(paths.read_only).includes(p)),
+      loose_in_throwaway: defaults.paths.loose_in_throwaway?.filter((p) => !texts(paths.read_only).includes(p)),
     },
     audit: {
       enabled: flag(audit.enabled, defaults.audit.enabled),

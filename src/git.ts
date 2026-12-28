@@ -9,7 +9,8 @@
  *
  * Two rules look past the command line at the repository it runs in (see
  * repo.ts): setting `core.hooksPath` is allowed when the value is the repo's
- * own hook directory, and a push to a protected branch name is allowed when
+ * own hook directory, or /dev/null in a repository that is a throwaway whole,
+ * and a push to a protected branch name is allowed when
  * the remote is a local path. Both need to know where the command runs: the hook's cwd,
  * adjusted by any `-C`. Without that (no cwd, a `$VAR` in `-C`) the
  * conservative rule stands.
@@ -19,7 +20,7 @@ import { resolve, isAbsolute, posix } from "path"
 import { existsSync, statSync } from "fs"
 import { isHarmlessProgram } from "./injection.ts"
 import { braces } from "./paths.ts"
-import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, readWorktreeSetup } from "./repo.ts"
+import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, isThrowawayRepository, readWorktreeSetup } from "./repo.ts"
 
 export type GitDecision =
   | { safe: true }
@@ -33,6 +34,8 @@ export interface GitRepo {
   earlier?: string[][][]
   /** Each of those has worked by the time this one runs (stopsAtFailure); otherwise a switch may have failed. */
   allWorked?: boolean
+  /** The repository found there now is the one the command will meet (Scope.repositoriesStay). */
+  stays?: boolean
 }
 
 /**
@@ -43,6 +46,9 @@ export interface GitRepo {
 interface RepoLocation {
   dir?: string
 }
+
+/** Variables that say which repository git works in, whatever folder it stands in. */
+export const NAMES_REPOSITORY = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR)$/
 
 /** The hook directory every metamax repo uses (T3a of the harness spine). */
 const REPO_HOOKS_DIR = "scripts/git-hooks"
@@ -253,6 +259,15 @@ function hooksPathAllowed(value: string, location: RepoLocation): { ok: true } |
   return no(`${rel} is neither ${REPO_HOOKS_DIR} nor the hook directory metamax.json's worktreeSetup sets`)
 }
 
+/**
+ * Whether `core.hooksPath=/dev/null`, which runs no hooks at all, is set on a
+ * repository that is a throwaway whole. Not for a push, which leaves it, nor
+ * on a line that may put another repository in its place.
+ */
+function hooksOffAllowed(value: string, subcommand: string, location: RepoLocation, repo?: GitRepo): boolean {
+  return value === "/dev/null" && subcommand !== "push" && repo?.stays === true && !!location.dir && isThrowawayRepository(location.dir)
+}
+
 /** Every `core.hooksPath` value that `metamax.json`'s `worktreeSetup` commands set, normalized. */
 function manifestHooksPaths(top: string): Set<string> {
   const paths = new Set<string>()
@@ -347,6 +362,7 @@ function checkKnownSettings(
     const key = (eq === -1 ? config : config.slice(0, eq)).toLowerCase()
     const value = eq === -1 ? "" : config.slice(eq + 1)
     if (setsProgram(key, value)) {
+      if (key === "core.hookspath" && hooksOffAllowed(value, subcommand, location, repo)) continue
       const verdict = key === "core.hookspath" ? hooksPathAllowed(value, location) : { ok: false as const, why: "it can run a program" }
       if (!verdict.ok) return hardUnsafe(`git: dangerous -c config ${key}`, `git -c sets executable config key "${key}" (${verdict.why})`)
     }
@@ -384,11 +400,13 @@ function checkKnownSettings(
       }
       if (setsProgram(key, value)) {
         // The repo's own hook directory, written into this repository
-        // (not --global/--system/--file, which would reach every repo).
-        const wide = flags.find((f) => ["--global", "--system", "--file", "-f", "--blob"].includes(f) || f.startsWith("--file="))
+        // (not --global/--system/--file, which would reach every repo). git
+        // takes those shortened and joined too (`--glob`, `-f<file>`), so
+        // any option but the plain ones counts.
+        const wide = flags.find((f) => !/^--(?:local|worktree|add|replace-all)$/.test(f))
         const verdict = key !== "core.hookspath" ? { ok: false as const, why: "it can run a program" }
-          : wide ? { ok: false as const, why: `${wide} reaches beyond this repository` } : hooksPathAllowed(value, location)
-        if (verdict.ok) return safe
+          : wide ? { ok: false as const, why: `${wide} may reach beyond this repository` } : hooksPathAllowed(value, location)
+        if (verdict.ok || (key === "core.hookspath" && !wide && hooksOffAllowed(value, subcommand, location, repo))) return safe
         return hardUnsafe(`git: dangerous config write ${key}`, `git config sets executable key "${key}" (${verdict.why})`)
       }
     }

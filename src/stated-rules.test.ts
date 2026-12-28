@@ -1343,6 +1343,118 @@ describe("where a command runs decides what it touches", () => {
   })
 })
 
+describe("a throwaway folder holds no real .env and no repository whose hooks matter", () => {
+  const pad = join(root, "scratchpad")
+  const app = join(pad, "app")
+  const real = join(root, "real")
+  const worktree = join(pad, "worktree")
+  repository(app, NETWORK)
+  repository(real, NETWORK)
+  mkdirSync(join(real, "sub"))
+  const git = (...args: string[]) => {
+    const run = Bun.spawnSync(["git", "-C", real, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { env: { PATH: process.env.PATH!, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } })
+    if (run.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${run.stderr}`)
+  }
+  git("commit", "-qm", "x")
+  git("worktree", "add", "-q", worktree)
+  for (const file of [join(app, ".env"), join(real, ".env")]) writeFileSync(file, "")
+  symlinkSync(real, join(pad, "linked"))
+  mkdirSync(join(pad, "links"))
+  symlinkSync(join(real, ".env"), join(pad, "links", ".env"))
+
+  const expectEach = (name: string, lines: string[], judgment: Judgment, cwd = project) =>
+    test(name, async () => expect(await judge(lines, cwd)).toEqual(lines.map(() => judgment)))
+
+  expectEach("a .env there is written, edited, copied onto and deleted", [
+    `echo A=1 > ${app}/.env`,
+    `cd ${app} && printf A=1 >> .env.local`,
+    `S=${pad}; echo A=1 > $S/app/.env`,
+    `echo A=1 | tee ${app}/.env`,
+    `sed -i '' 's/a/b/' ${app}/.env`,
+    `cp a.json ${app}/.env`,
+    `rm ${app}/.env`,
+    `touch ${app}/.env.test`,
+    `mkdir -p ${pad}/new && git -C ${pad}/new init -q && echo A=1 > ${pad}/new/.env`,
+    'echo A=1 > "$TMPDIR/.env"',
+  ], "allowed")
+  expectEach("a relative .env where the session itself stands in one", ["echo A=1 > .env", "rm .env"], "allowed", app)
+
+  expectEach("a .env that is not surely there still stops", [
+    "echo A=1 > .env",
+    `echo A=1 > ${real}/.env`,
+    `cd ${app}; echo A=1 > .env`,
+    `mkdir -p ${pad}/new; cd ${pad}/new; echo A=1 > .env`,
+    `cd ${app} && cd $X && echo A=1 > .env`,
+    `echo A=1 > ${pad}/../real/.env`,
+    `TMPDIR=${real}; echo A=1 > "$TMPDIR/.env"`,
+    `cp ${real}/.env ${app}/.env b`,
+    `mv ${real}/.env ${app}/.env`,
+  ], "stopped")
+  expectEach("a link that leads out of it still stops, one the line makes or copies too", [
+    `echo A=1 > ${pad}/linked/.env`,
+    `echo A=1 > ${pad}/links/.env`,
+    `sed -i '' 's/a/b/' ${pad}/links/.env`,
+    `ln -s ${real} ${pad}/l && echo A=1 > ${pad}/l/.env`,
+    `cp -R ${real} ${pad}/c && echo A=1 > ${pad}/c/.env`,
+    `cp -cR ${real} ${pad}/c && sed -i '' 's/a/b/' ${pad}/c/.env`,
+    `git clone -q ${real} ${pad}/c && echo A=1 > ${pad}/c/.env`,
+    `bash -c 'ln -s ${real} ${pad}/l'; echo A=1 > ${pad}/l/.env`,
+    `ln -s ${real} ${pad}/l && bash -c 'echo A=1 > ${pad}/l/.env'`,
+    `bun ${pad}/swap.ts && echo A=1 > ${app}/.env`,
+  ], "stopped")
+  expectEach("keys and git's settings there still stop", [`echo x > ${app}/key.pem`, `echo x > ${app}/.git/config`, `echo x > ${app}/credentials.json`], "stopped")
+
+  test("the edit tools and a Codex patch follow the same rule", async () => {
+    const deps = { config: DEFAULT_CONFIG, shfmtBin: findShfmt(), debug() {}, audit: { log() {}, event() {} }, cwd: project, mode: "auto" }
+    const patch = (file: string) => ({ command: `*** Begin Patch\n*** Update File: ${file}\n+A=1\n*** End Patch` })
+    const answers = async (file: string) => [
+      (await decide("Write", { file_path: file, content: "A=1" }, deps)).decision,
+      (await decide("Edit", { file_path: file, new_string: "A=1" }, deps)).decision,
+      (await decide("apply_patch", patch(file), deps)).decision,
+    ]
+    expect(await answers(join(app, ".env"))).toEqual(["allow", "allow", "allow"])
+    for (const file of [join(real, ".env"), join(pad, "links", ".env"), join(pad, "linked", ".env")]) expect(await answers(file)).toEqual(["ask", "ask", "ask"])
+  })
+
+  const OFF = "core.hooksPath=/dev/null"
+  expectEach("hooks are switched off in a repository that lives there whole", [
+    `git -C ${app} -c ${OFF} commit -m x`,
+    `cd ${app} && git add -A && git -c ${OFF} commit -qm x`,
+    `git -C ${app} config core.hooksPath /dev/null`,
+    `git -C ${app} config --local core.hooksPath /dev/null`,
+    `cd ${app} && git switch -q -c proof && echo x > .gitignore && git -c ${OFF} commit -qam x && git log -1`,
+  ], "allowed")
+  expectEach("hooks stay on everywhere else", [
+    `git -c ${OFF} commit -m x`,
+    `git -C ${real} -c ${OFF} commit -m x`,
+    `git -C ${worktree} -c ${OFF} commit -m x`,
+    `git -C ${worktree} config core.hooksPath /dev/null`,
+    `git -C ${pad}/linked -c ${OFF} commit -m x`,
+    `cd ${app}; git -c ${OFF} commit -m x`,
+    `git -C ${pad}/none -c ${OFF} commit -m x`,
+    `git -C ${app} -c ${OFF} push origin dev`,
+    `git -C ${app} -c core.hooksPath=/tmp/hooks commit -m x`,
+    `git -C ${app} config --global core.hooksPath /dev/null`,
+    ...["--glob", "--sys", `-f${real}/.git/config`, `--fil=${real}/x`].map((where) => `git -C ${app} config ${where} core.hooksPath /dev/null`),
+    `rm -rf ${app} && ln -s ${real} ${app} && git -C ${app} -c ${OFF} commit -m x`,
+    `for i in 1 2; do git -C ${app} -c ${OFF} commit -m x; rm -rf ${app}; ln -s ${real} ${app}; done`,
+    `rm -rf ${app} && git -C ${real} worktree add ${app} && git -C ${app} config core.hooksPath /dev/null`,
+    `bun ${pad}/swap.ts && git -C ${app} config core.hooksPath /dev/null`,
+    ...[".git", '.g"it"', ".gi*"].map((name) => `rm -rf ${app}/${name}; echo "gitdir: x" > ${app}/f; git -C ${app} config core.hooksPath /dev/null`),
+    `echo ${real}/.git > ${app}/.git/commondir; git -C ${app} config core.hooksPath /dev/null`,
+    `GIT_DIR=${real}/.git git -C ${app} -c ${OFF} commit -m x`,
+    `GIT_COMMON_DIR=$(git -C ${real} rev-parse --git-common-dir) git -C ${app} config core.hooksPath /dev/null`,
+    `export GIT_COMMON_DIR=$(git -C ${real} rev-parse --git-common-dir) && git -C ${app} config core.hooksPath /dev/null`,
+    `rm -rf ${app} && mkdir ${app} && git -C ${app} config core.hooksPath /dev/null`,
+    `P=${app}/.; echo "x" > ${"${P}"}git; git -C ${app} config core.hooksPath /dev/null`,
+    `A=.g; B=it; echo x > ${app}/$A$B/commondir; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/.git\nls; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/.g\\\nit; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/{.,}git; git -C ${app} config core.hooksPath /dev/null`,
+    `echo x > ${app}/$'\\x2egit'; git -C ${app} config core.hooksPath /dev/null`,
+  ], "stopped")
+})
+
 test("an edit through a link is an edit of the file it leads to", async () => {
   const deps = { config: DEFAULT_CONFIG, shfmtBin: findShfmt(), debug() {}, audit: { log() {}, event() {} }, cwd: project, mode: "auto" }
   symlinkSync(".env", join(project, "notes.txt"))

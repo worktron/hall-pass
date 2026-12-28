@@ -7,11 +7,11 @@
 
 import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
-import { gitTracksFile, isScratchDir, realPath } from "./repo.ts"
+import { gitTracksFile, isInsideScratchDir, isScratchDir, realPath } from "./repo.ts"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "path"
 import { existsSync, lstatSync, readdirSync } from "fs"
 import { homedir, userInfo } from "os"
-import type { Scope } from "./places.ts"
+import { landingsIn, rootScope, type Scope } from "./places.ts"
 import type { CommandInfo } from "./parser.ts"
 
 export interface PathDecision {
@@ -131,14 +131,15 @@ export function filesNamed(word: string, scope?: Pick<Scope, "places" | "perhaps
 
 /** One file named in full, and the file a link there leads to. */
 export function checkWithLinks(file: string, operation: Operation, config: HallPassConfig): PathDecision {
-  const own = checkFilePath(file, operation, config)
-  return own.allowed ? checkFilePath(realPath(resolve(expandTilde(file))), operation, config) : own
+  const scope = rootScope()
+  const own = checkFilePath(file, operation, config, scope)
+  return own.allowed ? checkFilePath(realPath(resolve(expandTilde(file))), operation, config, scope) : own
 }
 
 /** Whether a line may do this to every file a word could name, from every folder it could stand in. */
 export function checkNamedFiles(word: string, operation: Operation, config: HallPassConfig, scope?: Scope): PathDecision {
   const files = word.includes("$") ? [word] : [word, ...filesNamed(word, scope)]
-  return files.map((file) => checkFilePath(file, operation, config)).find((d) => !d.allowed) ?? { allowed: true, reason: "" }
+  return files.map((file) => checkFilePath(file, operation, config, scope)).find((d) => !d.allowed) ?? { allowed: true, reason: "" }
 }
 
 /** What a word names besides itself: an option's value, `@file`, `name=@file`, a mount's host side. */
@@ -272,7 +273,7 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
-        const decision = checkFilePath(file, operation, config)
+        const decision = checkFilePath(file, operation, config, scope)
         if (!decision.allowed) return decision
         const held = operation === "read" && i !== excused && (packs || readsFolders(name, args)) ? protectedInside(file, config) : null
         if (held) return held
@@ -307,13 +308,25 @@ function isPublicSshFile(filePath: string): boolean {
   try { return !lstatSync(resolved).isSymbolicLink() } catch { return true }
 }
 
+/**
+ * True when a file surely lands inside a throwaway folder, links followed,
+ * from every folder the line could stand in. Without a scope, or on a line
+ * that may make a link itself, nobody can say where it lands.
+ */
+function inThrowaway(filePath: string, scope?: Scope): boolean {
+  if (!scope || scope.mayMakeLinks) return false
+  const landings = landingsIn(filePath, scope)
+  return !!landings?.length && landings.every(isInsideScratchDir)
+}
+
 /** `copy` is what cp does to its source: a write, but for the patterns that let a file be copied elsewhere. */
 type Operation = "read" | "write" | "delete" | "copy"
 
 /**
- * Check a single file path against protection rules.
+ * Check a single file path against protection rules. `scope` says where the
+ * line it stands on runs, for the patterns a throwaway folder is free of.
  */
-export function checkFilePath(filePath: string, operation: Operation, config: HallPassConfig): PathDecision {
+export function checkFilePath(filePath: string, operation: Operation, config: HallPassConfig, scope?: Scope): PathDecision {
   // Check protected paths — block ALL operations
   const exempt = config.paths.exempt_tracked_source_code ?? []
   const publicRead = config.paths.exempt_public_ssh ?? []
@@ -331,6 +344,7 @@ export function checkFilePath(filePath: string, operation: Operation, config: Ha
     for (const pattern of config.paths.read_only) {
       if (operation === "copy" && config.paths.copyable?.includes(pattern)) continue
       if (matchesPattern(filePath, pattern)) {
+        if (config.paths.loose_in_throwaway?.includes(pattern) && inThrowaway(filePath, scope)) continue
         return { allowed: false, reason: `matches read-only path ${pattern}` }
       }
     }
@@ -448,7 +462,7 @@ export function checkCommandPaths(
 
     // Every operand of these commands is a file, so a bare name counts too.
     for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
-      const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config)
+      const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config, scope)
       if (!decision.allowed) return decision
       const held = copiesFolders && i < lastSource ? protectedInside(file, config) : null
       if (held) return held

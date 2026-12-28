@@ -141,6 +141,16 @@ protected = ["**/my-secret"]
     expect((await loadConfig()).paths.exempt_public_ssh).toEqual(["**/*id_rsa*"]);
   });
 
+  test("a .env in a throwaway folder is free until the user lists the pattern", async () => {
+    process.env.HALL_PASS_CONFIG = resolve(tmpDir, "nonexistent.toml");
+    expect((await loadConfig()).paths.loose_in_throwaway).toEqual(["**/.env", "**/.env.*"]);
+
+    const configPath = resolve(tmpDir, "config.toml");
+    await Bun.write(configPath, `[paths]\nread_only = ["**/.env"]\n`);
+    process.env.HALL_PASS_CONFIG = configPath;
+    expect((await loadConfig()).paths.loose_in_throwaway).toEqual(["**/.env.*"]);
+  });
+
   test("expands ~ in paths", async () => {
     const configPath = resolve(tmpDir, "config.toml");
     await Bun.write(
