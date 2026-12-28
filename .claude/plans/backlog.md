@@ -129,3 +129,12 @@ Done when: a test with entries of both hosts shows each counted apart and the pr
 Do not touch: what is logged.
 Needs: nothing.
 Touches: src/weekly.ts, src/weekly.test.ts, README.md.
+
+## compress-old-audit-logs · Rotated audit logs are compressed
+Written by: hall-pass/hall-pass-weekly-checkin
+
+Goal: the audit log takes less disk. On 28 Dec it was 1,107.5 MB in 223 files, and the week of 21 to 28 Dec added 492.5 MB (105.6 MB the week before). At that pace the 60 days kept by default (`audit.keep_days`) reach about 4 GB. One 5.0 MB archive went to 0.67 MB with gzip in about 50 ms. Compress an archive when it is rotated (src/audit.ts), and have every reader (`readAuditLog`, `hall-pass decision`, `stats`, `eval`) take both forms. Rotation runs inside the hook, so settle whether the 50 ms every 5 MB is spent there, and keep the archive readable if the hook is stopped halfway. Check first who else reads the archives by name, metamax included.
+Done when: tests show a rotated archive written compressed, read back whole with a plain one beside it, deleted by age as before, and never lost when compression is interrupted; the weekly report's disk line shows the compressed size.
+Do not touch: what is logged, the 60 days, the live log.
+Needs: nothing.
+Touches: src/audit.ts, src/cli.ts, src/weekly.ts, their tests, README.md.
