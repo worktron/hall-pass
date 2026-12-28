@@ -87,7 +87,7 @@ export interface EvalContext {
   strictPlaceholders?: boolean
   /** Set inside a `bash -c` or `eval` script: its variables' values were not worked out, so no value check follows the rule that reads one. */
   nested?: boolean
-  /** The line sets GIT_DIR or GIT_WORK_TREE, so a git command may be about any repository. */
+  /** The line sets GIT_DIR or another variable of NAMES_REPOSITORY, so a git command may be about any repository. */
   gitMoved?: boolean
   /** Whether the line may set ENV, and the interactive shell on it that would run the file ENV names. Shared with the scripts inside it. */
   startupFile: { maySet: boolean; shell?: string }

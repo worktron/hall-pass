@@ -47,6 +47,9 @@ interface RepoLocation {
   dir?: string
 }
 
+/** Variables that say which repository git works in, whatever folder it stands in. */
+export const NAMES_REPOSITORY = /^GIT_(?:DIR|WORK_TREE|COMMON_DIR)$/
+
 /** The hook directory every metamax repo uses (T3a of the harness spine). */
 const REPO_HOOKS_DIR = "scripts/git-hooks"
 

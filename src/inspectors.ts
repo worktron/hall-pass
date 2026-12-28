@@ -10,7 +10,7 @@ import type { CommandInfo } from "./parser.ts"
 import { extractAllAssigns, extractCommandInfos, extractPipeTargets, extractRedirects, hidesCommand, readAst } from "./parser.ts"
 import { injectsCode, maySetEnv } from "./injection.ts"
 import type { EvalResult, EvalContext } from "./evaluate.ts"
-import { checkGitCommand, gitRuns, ranBeside } from "./git.ts"
+import { checkGitCommand, gitRuns, NAMES_REPOSITORY, ranBeside } from "./git.ts"
 import { DANGEROUS_ENV_VARS, PIPE_SHELLS } from "./safelist.ts"
 import { checkFilePath, checkNamedFiles, XARGS_INPUT } from "./paths.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
@@ -398,7 +398,7 @@ export const INSPECTORS: Record<string, Inspector> = {
 
   git: (cmdInfo, ctx) => {
     // Judged from every folder the line could stand in; GIT_DIR could name any repository.
-    const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => a.name === "GIT_DIR" || a.name === "GIT_WORK_TREE")
+    const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => NAMES_REPOSITORY.test(a.name))
     const places = elsewhere ? [undefined] : ctx.scope.places ?? [undefined]
     const results = places.map((cwd): EvalResult => {
       const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier, allWorked: ctx.allWorked, stays: ctx.scope.repositoriesStay }, ctx.strictPlaceholders)

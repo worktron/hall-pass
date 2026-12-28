@@ -28,7 +28,7 @@ import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
 import { detectExfilDomain } from "./network.ts"
-import { ranBeside } from "./git.ts"
+import { NAMES_REPOSITORY, ranBeside } from "./git.ts"
 import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { commandVariants, possibleValues, substitute, hasPlaceholder, type PossibleValues } from "./values.ts"
@@ -333,7 +333,7 @@ export async function decide(
   const assigns = extractAllAssigns(ast, known)
   // The walk over the line may miss a command in what only zsh reads.
   const runsUnseen = inBash === null || hidesCommand(ast, command, assigns)
-  const gitMoved = assigns.some(({ name }) => name === "GIT_DIR" || name === "GIT_WORK_TREE")
+  const gitMoved = assigns.some(({ name }) => NAMES_REPOSITORY.test(name))
   for (const { name, value } of assigns) {
     if (injectsCode(name, value)) {
       audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `dangerous env: ${name}`, layer: "evaluate" })
