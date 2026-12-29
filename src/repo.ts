@@ -13,7 +13,7 @@
  * them, never on the hot path of a plain `git status`.
  */
 
-import { readFileSync, readlinkSync, realpathSync } from "fs"
+import { existsSync, readFileSync, readlinkSync, realpathSync } from "fs"
 import { basename, dirname, join, resolve } from "path"
 import { tmpdir } from "os"
 
@@ -140,6 +140,31 @@ export function isInsideScratchDir(path: string): boolean {
  */
 export function gitTracksFile(dir: string, path: string): boolean {
   return gitQuery(dir, ["ls-files", "--error-unmatch", "--", path]) !== null
+}
+
+/** Whether `path`, there or not yet, is below a folder that holds a `.git`. */
+function isInRepository(path: string): boolean {
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true
+    if (dir === dirname(dir)) return false
+  }
+}
+
+/**
+ * What git makes of a file, there or not yet: "ours" when it is tracked or
+ * would be added, "ignored" when the repository leaves it out on purpose,
+ * "outside" when no repository holds it. Null when git cannot say.
+ */
+export function gitStanding(path: string): "ours" | "ignored" | "outside" | null {
+  if (!isInRepository(path)) return "outside"
+  let dir = dirname(path)
+  while (!existsSync(dir)) dir = dirname(dir)
+  try {
+    const { exitCode } = Bun.spawnSync(["git", ...TRUST_NOTHING, "-C", dir, "check-ignore", "-q", "--", path], { stdout: "ignore", stderr: "ignore", stdin: "ignore", timeout: 5000 })
+    return exitCode === 1 ? "ours" : exitCode === 0 ? "ignored" : null
+  } catch {
+    return null
+  }
 }
 
 /**

@@ -577,7 +577,7 @@ describe("Write/Edit secret detection", () => {
   test("Edit with PEM private key → prompt", async () => {
     expectPrompt(await runHookForTool("Edit", {
       file_path: "/tmp/certs.ts",
-      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEow...`,
+      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn`,
       old_string: `// placeholder`,
     }))
   })
@@ -589,6 +589,7 @@ describe("source code named secrets.ts, end to end", () => {
   mkdirSync(resolve(repo, "bin"))
   writeFileSync(resolve(repo, "bin", "secrets.ts"), "export {}\n")
   writeFileSync(resolve(repo, "bin", "secrets-draft.ts"), "export {}\n")
+  writeFileSync(resolve(repo, ".gitignore"), "secrets-draft.ts\n")
   for (const args of [["init", "-q"], ["add", "bin/secrets.ts"]]) {
     const r = Bun.spawnSync(["git", "-C", repo, ...args], { stdout: "ignore", stderr: "pipe" })
     if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`)
@@ -607,12 +608,12 @@ describe("source code named secrets.ts, end to end", () => {
   test("Edit of a tracked secrets.ts that pastes in a private key → prompt", async () => {
     expectPrompt(await runHookForTool("Edit", {
       file_path: secrets,
-      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEow...`,
+      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn`,
       old_string: `// placeholder`,
     }))
   })
 
-  test("Edit of an untracked secrets file → prompt", async () => {
+  test("Edit of a secrets file git ignores → prompt", async () => {
     expectPrompt(await runHookForTool("Edit", { file_path: resolve(repo, "bin", "secrets-draft.ts"), old_string: "a", new_string: "b" }))
   })
 
@@ -926,7 +927,7 @@ describe("Write/Edit secret detection", () => {
   test("Edit with PEM private key → prompt", async () => {
     expectPrompt(await runHookForTool("Edit", {
       file_path: "/tmp/certs.ts",
-      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEow...`,
+      new_string: `-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn`,
       old_string: `// placeholder`,
     }))
   })
