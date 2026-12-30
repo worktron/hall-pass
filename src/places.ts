@@ -105,10 +105,13 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
 const PLAIN_LINK_OPTIONS = /^-[sfhinvuFLPTwbr]+$/
 
 /** A command inside another one's words that may put a link somewhere: `env ln …`, `bash -c 'mv …'`, `find -exec cp -R …`. */
-const NAMES_LINKER = /(?:^|[\s;&|(/])(?:ln|mv|rsync|cp\s+-(?!-)[finpvX]*[^finpvX\s]\S*|cp\s+--\w\S*)(?:\s|$)/
+const NAMES_LINKER = /(?:^|[\s;&|(/])(?:ln|mv|rsync|cp(?:\s+-[finpvX]+)*\s+-(?![finpvX]+(?:\s|$))\S+)(?:\s|$)/
 
 /** An option of rsync whose value is a pattern, never a file it copies. */
 const RSYNC_PATTERN = /^(?:--(?:exclude|include|filter)|-f)$/
+
+/** `dir/`, `.` and `dir/.`: what is in a folder. */
+const CONTENTS = /(?:^|\/)\.?$/
 
 /** What the shell still fills in. */
 const UNREAD = /[*?\[\]{}$`]/
@@ -143,7 +146,9 @@ function linksMade(scope: Scope, commands: CommandInfo[]): string[] | null {
     const last = words.length > 1 ? words.at(-1)! : "."
     const target = last === "." ? scope.places : landingsIn(last, scope)
     if (!target) return null
-    if (last !== "." && !last.endsWith("/")) made.push(...target)
+    // `cp -R dir/. into/` puts what is in the folder, its links too, straight into the target.
+    const spills = !makes && sources.some((w) => CONTENTS.test(w))
+    if (spills || (last !== "." && !last.endsWith("/"))) made.push(...target)
     const names = sources.map((w) => basename(w)).filter((n) => !/^\.{0,2}$/.test(n)).map((n) => (UNREAD.test(n) ? "*" : n))
     made.push(...target.flatMap((folder) => names.map((n) => resolve(folder, n))))
   }
@@ -151,15 +156,19 @@ function linksMade(scope: Scope, commands: CommandInfo[]): string[] | null {
 }
 
 /**
- * Whether a word names a link, there now or made by the line so far, or cannot
- * be read. `dir/`, `.` and `dir/.` name what is in a folder, never a link.
+ * Whether a word names a link, there now or made by the line so far, or a
+ * folder the line put one in, or cannot be read. `dir/`, `.` and `dir/.`
+ * name what is in a folder, so the folder being a link does not count.
  */
 function mayBeLink(word: string, scope: Scope, made: string[]): boolean {
-  if (/(?:^|\/)\.?$/.test(word)) return false
   const path = expandTilde(word)
-  if (UNREAD.test(path) || (!isAbsolute(path) && !scope.places)) return true
-  const landings = landingsIn(word, scope) ?? (isAbsolute(path) ? [resolve(path)] : scope.places!.map((place) => resolve(place, path)))
-  return landings.some((landing) => made.some((link) => isAt(landing, link)) || isLink(landing))
+  const inside = CONTENTS.test(word)
+  let landings = landingsIn(word, scope)
+  if (!landings) {
+    if (UNREAD.test(path) || (!isAbsolute(path) && !scope.places)) return !inside || UNREAD.test(path)
+    landings = isAbsolute(path) ? [resolve(path)] : scope.places!.map((place) => resolve(place, path))
+  }
+  return landings.some((landing) => made.some((link) => isAt(link, landing) || isAt(landing, link)) || (!inside && isLink(landing)))
 }
 
 function isLink(path: string): boolean {
@@ -172,7 +181,7 @@ const namesOf = (path: string): string[] => path.replace(/^\/private\//, "/").to
 /** Whether `path` is `link`, or below it. */
 function isAt(path: string, link: string): boolean {
   const names = namesOf(path)
-  return namesOf(link).every((name, i) => names[i] !== undefined && (name === "*" || name === names[i]))
+  return namesOf(link).every((name, i) => names[i] !== undefined && (name === "*" || names[i] === "*" || name === names[i]))
 }
 
 /**
