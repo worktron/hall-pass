@@ -129,7 +129,8 @@ function linksMade(scope: Scope, commands: CommandInfo[]): string[] | null {
     let words = args.slice(1)
     if (name === "git" || !mayMakeLink(raw, GIT_CHECKS_NOTHING_OUT)) continue
     if (name === "rsync") {
-      if (words.some((w, i) => !w.startsWith("-") && !RSYNC_PATTERN.test(words[i - 1] ?? "") && mayBeLink(w, scope, made))) return null
+      const files = words.filter((w, i) => !w.startsWith("-") && !RSYNC_PATTERN.test(words[i - 1] ?? ""))
+      if (files.slice(0, -1).some((w) => mayBeLink(w, scope, made))) return null
       continue
     }
     if (name !== "ln" && name !== "mv" && name !== "cp") {
@@ -165,7 +166,7 @@ function mayBeLink(word: string, scope: Scope, made: string[]): boolean {
   const inside = CONTENTS.test(word)
   let landings = landingsIn(word, scope)
   if (!landings) {
-    if (UNREAD.test(path) || (!isAbsolute(path) && !scope.places)) return !inside || UNREAD.test(path)
+    if (UNREAD.test(path) || (!isAbsolute(path) && !scope.places)) return !inside || made.length > 0
     landings = isAbsolute(path) ? [resolve(path)] : scope.places!.map((place) => resolve(place, path))
   }
   return landings.some((landing) => made.some((link) => isAt(link, landing) || isAt(landing, link)) || (!inside && isLink(landing)))
