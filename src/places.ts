@@ -21,7 +21,8 @@
  * after a failed cd, so the starting directory drops out.
  */
 
-import { isAbsolute, resolve } from "path"
+import { lstatSync } from "fs"
+import { basename, isAbsolute, resolve } from "path"
 import { BINARY, extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { realPath } from "./repo.ts"
@@ -47,13 +48,15 @@ export interface Scope {
   metamaxHome: string | null
   /** True when something in the script, or around it, may make a link or bring one along, so a path judged now could lead elsewhere once the line runs. */
   mayMakeLinks: boolean
+  /** Every path at which something in the script, or around it, may put a link; null when one cannot be named. */
+  madeLinks: string[] | null
   /** True when nothing in the script, or around it, can put another repository in the place of one that is there: every word is typed out and none is git's own folder, and no command deletes one, makes a link or makes a checkout elsewhere. */
   repositoriesStay: boolean
 }
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, repositoriesStay: true }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, madeLinks: [], repositoriesStay: true }
 }
 
 /**
@@ -82,16 +85,81 @@ type Node = Record<string, unknown>
  * source order), `text` the script itself.
  */
 export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
-  return {
+  const scope: Scope = {
     places: placesOf(outer.places, ast, commands),
     perhaps: foldersReached(outer.places ?? outer.perhaps, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
+    madeLinks: outer.madeLinks,
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
     repositoriesStay: outer.repositoriesStay && !mayNameGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || unwrapCommand(c).name === "rm"),
   }
+  const made = linksMade(scope, commands)
+  scope.madeLinks = made && outer.madeLinks && [...outer.madeLinks, ...made]
+  return scope
+}
+
+/** Options of ln and mv that take no value and do not say where the link goes. */
+const PLAIN_LINK_OPTIONS = /^-[sfhinvuFLPTwbr]+$/
+
+/** An `ln` or `mv` inside another command's words: `env ln …`, `bash -c 'mv …'`, `find -exec ln …`. */
+const NAMES_LINKER = /(?:^|[\s;&|(/])(?:ln|mv)(?:\s|$)/
+
+/**
+ * Every path at which these commands may put a link: one `ln` makes, one `mv`
+ * moves, or one `cp` copies as the link it is. Null when a path cannot be
+ * named, as for a link another command makes. A folder that arrives with a
+ * link somewhere inside it does not count.
+ */
+function linksMade(scope: Scope, commands: CommandInfo[]): string[] | null {
+  const made: string[] = []
+  for (const raw of commands) {
+    const { name, args } = unwrapCommand(raw)
+    let words = args.slice(1)
+    if (name === "cp") {
+      if (!mayMakeLink(raw, GIT_CHECKS_NOTHING_OUT)) continue
+      const makes = words.some((w) => /^-[a-zA-Z]*s|^--symbolic-link$/.test(w))
+      words = words.filter((w) => !w.startsWith("-"))
+      if (!makes && !words.slice(0, -1).some((w) => mayBeLink(w, scope, made))) continue
+    } else if (name === "ln" || name === "mv") {
+      words = words.filter((w) => !PLAIN_LINK_OPTIONS.test(w))
+      if (words.some((w) => w.startsWith("-"))) return null
+    } else if (words.some((w) => NAMES_LINKER.test(w))) return null
+    else continue
+    // With one word the link goes in the working folder; else at the last word, or inside it when it is a folder.
+    const target = words.length > 1 ? landingsIn(words.at(-1)!, scope) : scope.places
+    const names = (words.length > 1 ? words.slice(0, -1) : words).map((w) => basename(w))
+    if (!target || names.length === 0 || names.some((n) => /^\.{0,2}$|[*?\[\]{}$`]/.test(n))) return null
+    if (words.length > 1) made.push(...target)
+    made.push(...target.flatMap((folder) => names.map((n) => resolve(folder, n))))
+  }
+  return made
+}
+
+/** Whether a word names a link, there now or made by the line so far, or is one the shell still fills in. */
+function mayBeLink(word: string, scope: Scope, made: string[]): boolean {
+  return landingsIn(word, scope)?.some((path) => made.some((link) => samePath(link) === samePath(path)) || isLink(path)) ?? /[*?\[\]{}$`]/.test(word)
+}
+
+function isLink(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink() } catch { return false }
+}
+
+/** A path as two spellings of it compare: /private is where macOS keeps /tmp, and its disk ignores case. */
+const samePath = (path: string): string => path.replace(/^\/private\//, "/").toLowerCase()
+
+/**
+ * Whether deleting `target` may go through a link the line makes: it sits below
+ * one, or names one with a slash after it. Deleting the link itself does not.
+ */
+export function throughMadeLink(target: string, scope: Scope): boolean {
+  if (scope.madeLinks?.length === 0) return false
+  const landings = landingsIn(target, scope)
+  if (!scope.madeLinks || !landings) return true
+  const inside = /\/\.?$/.test(target) ? "/" : ""
+  return landings.some((path) => scope.madeLinks!.some((link) => (samePath(path) + inside).startsWith(samePath(link) + "/")))
 }
 
 /**

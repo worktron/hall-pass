@@ -27,7 +27,7 @@ import { unwrapCommand } from "./wrappers.ts"
 import { isPathAwareCommand, checkCommandPaths, checkEveryWord, checkFilePath, checkNamedFiles, type PathDecision } from "./paths.ts"
 import { injectsCode, isInteractive } from "./injection.ts"
 import { checkCommandFeedback } from "./feedback.ts"
-import { rootScope, landingsIn, type Scope } from "./places.ts"
+import { rootScope, landingsIn, throughMadeLink, type Scope } from "./places.ts"
 import { isPublishingScript, runsItsArguments } from "./metamax-scripts.ts"
 import { extractSqlFromArgs, isSqlReadOnly } from "./sql.ts"
 import { detectExfilAddress } from "./network.ts"
@@ -432,8 +432,9 @@ function climbsOut(path: string): boolean {
  * `$TMPDIR/x` is read with the hook's own TMPDIR, since the command's shell
  * inherits the same one, unless the line may set TMPDIR itself. A bare
  * `rm -rf`, a root itself (`rm -rf /tmp`), a glob, any other variable, a
- * relative path after a `cd` that cannot be placed or with no cwd, or a
- * target anywhere else keeps the dangerous-command prompt. A variable
+ * relative path after a `cd` that cannot be placed or with no cwd, a path
+ * below a link the line makes (throughMadeLink), or a target anywhere else
+ * keeps the dangerous-command prompt. A variable
  * the line itself set to a literal path (`S=/tmp/x; rm -rf $S`) arrives as
  * that path, which vars.ts allows only when nothing else on the line can
  * change it.
@@ -448,8 +449,7 @@ function throwawayRm(cmdInfo: CommandInfo, ctx: EvalContext): EvalResult | null 
   }
   if (targets.length === 0) return null
   // A link the line makes could lead out of the throwaway folder.
-  const links = ctx.pipelineCommands.filter((c) => c.name === "ln").map((c) => c.args.at(-1)!)
-  if (targets.some((t) => links.some((link) => t.startsWith(link.replace(/\/+$/, "") + "/")))) return null
+  if (targets.some((t) => throughMadeLink(t, ctx.scope))) return null
 
   for (const raw of targets) {
     let target = raw
