@@ -5,6 +5,7 @@ import { decide, type HookDecision } from "./decide.ts"
 import { loadConfig, type HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
+import { inPlainFolder } from "./test-folder.ts"
 
 interface HookResult {
   exitCode: number
@@ -130,7 +131,7 @@ describe("adversarial: indirect execution", () => {
 
     for (const cmd of allowed) {
       test(cmd, async () => {
-        expectAllow(await runHook(cmd))
+        expectAllow(await inPlainFolder(() => runHook(cmd)))
       })
     }
   })

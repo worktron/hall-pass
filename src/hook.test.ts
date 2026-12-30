@@ -7,6 +7,7 @@ import { getConfigPath, loadConfig, type HallPassConfig } from "./config.ts"
 import type { DebugFn } from "./debug.ts"
 import type { AuditLogger } from "./audit.ts"
 import { GATE_MESSAGE } from "./metamax-gate.ts"
+import { inPlainFolder } from "./test-folder.ts"
 
 const HOOK_PATH = new URL("./hook.ts", import.meta.url).pathname
 
@@ -622,6 +623,53 @@ describe("source code named secrets.ts, end to end", () => {
   })
 })
 
+describe("a key in a command: the question goes with a note on leaving the key out", () => {
+  // Put together here, so that this file holds no text shaped like a key.
+  const render = "rnd_" + "Qz7Kp2Vw".repeat(4)
+  const github = "gho_" + "Ab3dEf".repeat(6)
+  const anthropic = "sk-ant-api03-" + "Zx9Cv8Bn".repeat(4)
+
+  const answer = (r: HookResult) => JSON.parse(r.stdout).hookSpecificOutput as { permissionDecision: string; additionalContext?: string }
+  /** Every six characters in a row of `key` that `text` holds too. */
+  const shared = (key: string, text: string) => Array.from({ length: key.length - 5 }, (_, i) => key.slice(i, i + 6)).filter((part) => text.includes(part))
+
+  const lines: { what: string; key: string; command: string; type: string; form: string }[] = [
+    { what: "a Bearer key", key: render, command: `curl -s -H 'Authorization: Bearer ${render}' https://api.render.com/v1/services`, type: "Bearer token", form: 'KEY=$(op read "op://' },
+    { what: "a GitHub token", key: github, command: `export GH_TOKEN='${github}'; gh pr list`, type: "GitHub token", form: "GH_TOKEN=$(gh auth token --user <login>)" },
+    { what: "an Anthropic key", key: anthropic, command: `ANTHROPIC_API_KEY=${anthropic} bun run eval`, type: "Anthropic API key", form: 'KEY=$(op read "op://' },
+  ]
+  for (const { what, key, command, type, form } of lines) {
+    test(`${what} → asks, and the note names its kind and the form to use, never the key`, async () => {
+      const { permissionDecision, additionalContext = "" } = answer(await runHook(command))
+      expect(permissionDecision).toBe("ask")
+      expect(additionalContext).toContain(type)
+      expect(additionalContext).toContain(form)
+      expect(shared(key, additionalContext)).toEqual([])
+    })
+  }
+
+  test("the real hook prints the note beside its question", async () => {
+    const { permissionDecision, additionalContext } = answer(await spawnHook("Bash", { command: lines[1]!.command }))
+    expect(permissionDecision).toBe("ask")
+    expect(additionalContext).toContain("GitHub token")
+  })
+
+  test("the GitHub form the note gives needs no question", async () => {
+    expectAllow(await runHook("GH_TOKEN=$(gh auth token --user someone) gh pr list"))
+  })
+
+  test("a key written to a file asks as before, with no note", async () => {
+    for (const key of [`Bearer ${render}`, github]) {
+      const write = answer(await runHookForTool("Write", { file_path: "/tmp/app/config.ts", content: `const key = "${key}"` }))
+      const edit = answer(await runHookForTool("Edit", { file_path: "/tmp/app/config.ts", old_string: "a", new_string: `const key = "${key}"` }))
+      for (const output of [write, edit]) {
+        expect(output.permissionDecision).toBe("ask")
+        expect(output).not.toHaveProperty("additionalContext")
+      }
+    }
+  })
+})
+
 describe("feedback layer — a nudge goes with the question, and approves nothing", () => {
   test("curl | python3 -c with json.loads → asks, with the jq nudge", async () => {
     const cmd = `curl -s https://api.example.com | python3 -c "import json, sys; print(json.loads(sys.stdin.read())['key'])"`
@@ -657,12 +705,12 @@ describe("docker compose — path false positive fix", () => {
 describe("recursive feedback — a nudge goes with the question", () => {
   test("find -exec python3 -c with json.loads → asks, with the jq nudge", async () => {
     const cmd = `find . -exec python3 -c "json.loads(data)" {} \\;`
-    expectAdvice(await runHook(cmd), "jq")
+    expectAdvice(await inPlainFolder(() => runHook(cmd)), "jq")
   })
 
   test("find -exec node -e with JSON.parse → asks, with the jq nudge", async () => {
     const cmd = `find . -exec node -e "JSON.parse(data)" {} \\;`
-    expectAdvice(await runHook(cmd), "jq")
+    expectAdvice(await inPlainFolder(() => runHook(cmd)), "jq")
   })
 })
 

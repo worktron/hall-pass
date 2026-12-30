@@ -55,6 +55,19 @@ function holdsPrivateKey(text: string): boolean {
 }
 
 /**
+ * What the agent is told when a command holds a key: how to leave it out next
+ * time. The user's yes never reaches the agent, so without this it writes the
+ * same key again. Takes the kind of key and nothing else, so that no part of
+ * the key can reach the note.
+ */
+export function keepKeyOut(type: string): string {
+  const form = type.startsWith("GitHub")
+    ? 'GH_TOKEN=$(gh auth token --user <login>) gh …, or $(op read "op://<vault>/<item>/<field>") for a token kept in 1Password'
+    : 'KEY=$(op read "op://<vault>/<item>/<field>"), then "$KEY"'
+  return `hall-pass: The user was asked because this command has a key written in it (${type}), and the command is saved in this session's transcript. A real key stays out when the shell fetches it: ${form}. A value a script fills in (\${key} in a template, .env({ … })) is written into the command as text, so the fetch belongs inside the shell command itself.`
+}
+
+/**
  * Scan a string for hardcoded secrets.
  * Returns the first match found, or null.
  */

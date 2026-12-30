@@ -25,7 +25,7 @@ import { ignoresPipedInput } from "./inspectors.ts"
 import { literalVariables, writesUnnamed } from "./vars.ts"
 import { metamaxHomeOf, rootScope, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
-import { detectSecret } from "./secrets.ts"
+import { detectSecret, keepKeyOut } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
 import { detectExfilDomain } from "./network.ts"
 import { NAMES_REPOSITORY, ranBeside } from "./git.ts"
@@ -57,7 +57,7 @@ export function reasonOf(d: HookDecision): string {
 const allow = (reason: string): HookDecision => ({ decision: "allow", reason })
 const feedback = (suggestion: string): HookDecision => ({ decision: "feedback", suggestion })
 const prompt = (reason: string, message: string): HookDecision => ({ decision: "ask", reason, message })
-const hardStop = (reason: string, message: string): HookDecision => ({ decision: "ask", reason, message, hard: true })
+const hardStop = (reason: string, message: string, advice?: string): HookDecision => ({ decision: "ask", reason, message, hard: true, ...(advice && { advice }) })
 const refuse = (reason: string, message: string): HookDecision => ({ decision: "deny", reason, message })
 const pass = (reason: string): HookDecision => ({ decision: "pass", reason })
 
@@ -253,7 +253,7 @@ export async function decide(
   if (secret) {
     debug("secret", secret)
     audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `secret: ${secret.type}`, layer: "secrets" })
-    return hardStop(`secret: ${secret.type}`, `Command contains a hardcoded ${secret.type} (${secret.preview})`)
+    return hardStop(`secret: ${secret.type}`, `Command contains a hardcoded ${secret.type} (${secret.preview})`, keepKeyOut(secret.type))
   }
 
   const exfilDomain = detectExfilDomain(command)
