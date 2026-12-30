@@ -129,3 +129,15 @@ Done when: tests show a rotated archive written compressed, read back whole with
 Do not touch: what is logged, the 60 days, the live log.
 Needs: nothing.
 Touches: src/audit.ts, src/cli.ts, src/weekly.ts, their tests, README.md.
+
+## secret-named-folder-asks · Fault: In a folder whose name starts with "secret", every command that names "." is a hard stop
+Written by: hall-pass/secret-prompts-say-how-to-avoid-them
+
+The fault: `**/secret*` and `**/credentials*` protect files by name, and the check resolves `.` to the working folder first. When that folder is itself called `secret-…`, the folder counts as a credentials file, so `rg foo .`, `docker build -t x .` and `find . | xargs wc -l` ask in every mode, auto mode included, with "matches protected path **/secret*". Commands that name a file inside it (`cat src/git.ts`) are fine.
+Seen: in the worktree `secret-prompts-say-how-to-avoid-them` on 30 December 2026, with `decide()` run on those three commands, all asked; in the main checkout `rg foo .` and `docker build -t x .` are allowed. It asks every time in such a folder. The audit log does not record the working folder, so how many past questions it caused is unknown.
+Failing tests, before that thread made them run from an empty folder of their own (src/test-folder.ts): 6 in all, in src/adversarial.test.ts ("docker build -t myapp .", three `find . … | xargs` lines) and src/hook.test.ts ("find -exec python3 -c with json.loads", "find -exec node -e with JSON.parse"), each "Expected: allow, Received: ask" or a missing nudge.
+Ruled out: that thread's own change; the six failed before it. The user's config; only the folder's name differs.
+Reproduce: `mkdir /tmp/secret-notes && cd /tmp/secret-notes`, then `decide("Bash", { command: "rg foo ." }, …)`.
+Note for whoever fixes it: `tar c secrets/` must still stop, so a folder called secret cannot simply be let through. A working folder that is a repository's top, or `.` itself, may be the narrower case. It loosens a protection, so it is the user's to decide.
+Done when: a test shows `rg foo .` allowed at the top of a repository whose folder is named `secret-notes`, and `tar c secrets/` and `cat secrets/key` still ask.
+Touches: src/paths.ts, its tests.
