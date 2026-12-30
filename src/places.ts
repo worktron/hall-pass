@@ -21,7 +21,8 @@
  * after a failed cd, so the starting directory drops out.
  */
 
-import { isAbsolute, resolve } from "path"
+import { lstatSync } from "fs"
+import { basename, dirname, isAbsolute, resolve } from "path"
 import { BINARY, extractCommandInfos, extractWordValue, type CommandInfo } from "./parser.ts"
 import { expandTilde } from "./config.ts"
 import { realPath } from "./repo.ts"
@@ -47,13 +48,15 @@ export interface Scope {
   metamaxHome: string | null
   /** True when something in the script, or around it, may make a link or bring one along, so a path judged now could lead elsewhere once the line runs. */
   mayMakeLinks: boolean
+  /** Every path at which something in the script, or around it, may put a link; null when one cannot be named. */
+  madeLinks: string[] | null
   /** True when nothing in the script, or around it, can put another repository in the place of one that is there: every word is typed out and none is git's own folder, and no command deletes one, makes a link or makes a checkout elsewhere. */
   repositoriesStay: boolean
 }
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, repositoriesStay: true }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, madeLinks: [], repositoriesStay: true }
 }
 
 /**
@@ -82,16 +85,117 @@ type Node = Record<string, unknown>
  * source order), `text` the script itself.
  */
 export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
-  return {
+  const scope: Scope = {
     places: placesOf(outer.places, ast, commands),
     perhaps: foldersReached(outer.places ?? outer.perhaps, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
     splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
+    madeLinks: outer.madeLinks,
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
     repositoriesStay: outer.repositoriesStay && !mayNameGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || unwrapCommand(c).name === "rm"),
   }
+  const made = linksMade(scope, commands)
+  scope.madeLinks = made && outer.madeLinks && [...outer.madeLinks, ...made]
+  return scope
+}
+
+/** Options of ln and mv that take no value and do not say where the link goes. */
+const PLAIN_LINK_OPTIONS = /^-[sfhinvuFLPTwbr]+$/
+
+/** A command inside another one's words that may put a link somewhere: `env ln …`, `bash -c 'mv …'`, `find -exec cp -R …`. */
+const NAMES_LINKER = /(?:^|[\s;&|(/])(?:ln|mv|rsync|cp(?:\s+-[finpvX]+)*\s+-(?![finpvX]+(?:\s|$))\S+)(?:\s|$)/
+
+/** An option of rsync whose value is a pattern, never a file it copies. */
+const RSYNC_PATTERN = /^(?:--(?:exclude|include|filter)|-f)$/
+
+/** `dir/`, `.` and `dir/.`: what is in a folder. */
+const CONTENTS = /(?:^|\/)\.?$/
+
+/** What the shell still fills in. */
+const UNREAD = /[*?\[\]{}$`]/
+
+/**
+ * Every path at which these commands may put a link: one `ln` makes, or one
+ * `mv`, `cp` or `rsync` moves or copies as the link it is. A `*` in one stands
+ * for any name. Null when a path cannot be named, as for a link another
+ * command makes. A folder that arrives with a link inside it does not count.
+ */
+function linksMade(scope: Scope, commands: CommandInfo[]): string[] | null {
+  const made: string[] = []
+  for (const raw of commands) {
+    const { name, args } = unwrapCommand(raw)
+    let words = args.slice(1)
+    if (name === "git" || !mayMakeLink(raw, GIT_CHECKS_NOTHING_OUT)) continue
+    if (name === "rsync") {
+      const files = words.filter((w, i) => !w.startsWith("-") && !RSYNC_PATTERN.test(words[i - 1] ?? ""))
+      if (files.slice(0, -1).some((w) => mayBeLink(w, scope, made))) return null
+      continue
+    }
+    if (name !== "ln" && name !== "mv" && name !== "cp") {
+      if (NAMES_LINKER.test(words.join(" "))) return null
+      continue
+    }
+    const makes = name === "ln" || (name === "cp" && words.some((w) => /^-[a-zA-Z]*s|^--symbolic-link$/.test(w)))
+    const plain = (w: string) => (name === "cp" ? /^-(?![a-zA-Z]*t)[a-zA-Z]+$/ : PLAIN_LINK_OPTIONS).test(w)
+    words = words.filter((w) => !plain(w))
+    if (words.some((w) => w.startsWith("-"))) return null
+    const sources = (words.length > 1 ? words.slice(0, -1) : words).filter((w) => makes || mayBeLink(w, scope, made))
+    if (sources.length === 0) continue
+    // With one word the link goes in the working folder; else at the last word, or inside it when it is a folder.
+    const last = words.length > 1 ? words.at(-1)! : "."
+    const target = last === "." ? scope.places : landingsIn(last, scope)
+    if (!target) return null
+    // `cp -R dir/. into/` puts what is in the folder, its links too, straight into the target.
+    const spills = !makes && sources.some((w) => CONTENTS.test(w))
+    if (spills || (last !== "." && !last.endsWith("/"))) made.push(...target)
+    const names = sources.map((w) => basename(w)).filter((n) => !/^\.{0,2}$/.test(n)).map((n) => (UNREAD.test(n) ? "*" : n))
+    made.push(...target.flatMap((folder) => names.map((n) => resolve(folder, n))))
+  }
+  return made
+}
+
+/**
+ * Whether a word names a link, there now or made by the line so far, or a
+ * folder the line put one in, or cannot be read. `dir/`, `.` and `dir/.`
+ * name what is in a folder, so the folder being a link does not count.
+ */
+function mayBeLink(word: string, scope: Scope, made: string[]): boolean {
+  const path = expandTilde(word)
+  const inside = CONTENTS.test(word)
+  let landings = landingsIn(word, scope)
+  if (!landings) {
+    if (UNREAD.test(path) || (!isAbsolute(path) && !scope.places)) return !inside || made.length > 0
+    landings = isAbsolute(path) ? [resolve(path)] : scope.places!.map((place) => resolve(place, path))
+  }
+  return landings.some((landing) => made.some((link) => isAt(link, landing) || isAt(landing, link)) || (!inside && isLink(landing)))
+}
+
+function isLink(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink() } catch { return false }
+}
+
+/** A path's names, as two spellings of it compare: /private is where macOS keeps /tmp, and its disk ignores case. */
+const namesOf = (path: string): string[] => path.replace(/^\/private\//, "/").toLowerCase().split("/").filter(Boolean)
+
+/** Whether `path` is `link`, or below it. */
+function isAt(path: string, link: string): boolean {
+  const names = namesOf(path)
+  return namesOf(link).every((name, i) => names[i] !== undefined && (name === "*" || names[i] === "*" || name === names[i]))
+}
+
+/**
+ * Whether deleting `target` may go through a link the line makes: it sits below
+ * one, or names one with a slash after it. Deleting the link itself does not.
+ */
+export function throughMadeLink(target: string, scope: Scope): boolean {
+  if (scope.madeLinks?.length === 0) return false
+  const landings = landingsIn(target, scope)
+  if (!scope.madeLinks || !landings) return true
+  // Below a link means its folder is the link or below it.
+  const inside = /\/\.?$/.test(target)
+  return landings.some((path) => scope.madeLinks!.some((link) => isAt(inside ? path : dirname(path), link)))
 }
 
 /**

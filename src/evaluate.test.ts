@@ -149,6 +149,23 @@ describe("rm judged by its targets", () => {
     }
   })
 
+  test("a link moved or copied on the line, there before it, is no way out of /tmp either → prompt", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "hall-pass-rm-"))
+    symlinkSync(home, resolve(dir, "away"))
+    mkdirSync(resolve(dir, "folder"))
+    try {
+      for (const puts of ["cp -R", "mv", "rsync -a", "env cp -R", "cp -R -v"]) {
+        expect([puts, (await judgeLine(`${puts} ${dir}/away ${dir}/copy && rm -rf ${dir}/copy/src`)).decision]).toEqual([puts, "ask"])
+      }
+      expect((await judgeLine(`cd ${dir}/folder && cp -R ../away ../copy && rm -rf ${dir}/copy/src`)).decision).toBe("ask")
+      for (const puts of ["cp -R", "mv", "rsync -a"]) {
+        expect([puts, (await judgeLine(`${puts} ${dir}/folder ${dir}/copy && rm -rf ${dir}/copy/src`)).decision]).toEqual([puts, "allow"])
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test("a protected path under /tmp keeps the hard stop", () => {
     const config: HallPassConfig = { ...TEST_CONFIG, paths: { protected: ["**/.ssh/**"], read_only: [], no_delete: [] } }
     const result = evaluateBashCommand(cmd("rm", "/tmp/x/.ssh/id_rsa"), createEvalContext(config, [], shfmtBin))
