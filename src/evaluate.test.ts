@@ -149,13 +149,18 @@ describe("rm judged by its targets", () => {
     }
   })
 
-  test("a link copied on the line, there before it, is no way out of /tmp either → prompt", async () => {
+  test("a link moved or copied on the line, there before it, is no way out of /tmp either → prompt", async () => {
     const dir = mkdtempSync(resolve(tmpdir(), "hall-pass-rm-"))
     symlinkSync(home, resolve(dir, "away"))
     mkdirSync(resolve(dir, "folder"))
     try {
-      expect((await judgeLine(`cp -R ${dir}/away ${dir}/copy && rm -rf ${dir}/copy/src`)).decision).toBe("ask")
-      expect((await judgeLine(`cp -R ${dir}/folder ${dir}/copy && rm -rf ${dir}/copy/src`)).decision).toBe("allow")
+      for (const puts of ["cp -R", "mv", "rsync -a", "env cp -R", "cp -R -v"]) {
+        expect([puts, (await judgeLine(`${puts} ${dir}/away ${dir}/copy && rm -rf ${dir}/copy/src`)).decision]).toEqual([puts, "ask"])
+      }
+      expect((await judgeLine(`cd ${dir}/folder && cp -R ../away ../copy && rm -rf ${dir}/copy/src`)).decision).toBe("ask")
+      for (const puts of ["cp -R", "mv", "rsync -a"]) {
+        expect([puts, (await judgeLine(`${puts} ${dir}/folder ${dir}/copy && rm -rf ${dir}/copy/src`)).decision]).toEqual([puts, "allow"])
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
