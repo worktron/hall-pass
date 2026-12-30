@@ -192,6 +192,17 @@ function isWritten(name: string, args: string[], i: number): boolean {
   return name === "aws"
 }
 
+/**
+ * Whether the written word at `i` is surely not read as well: a known output
+ * option's file, or the last word after an input. A number before it may be an
+ * option's value (`uniq -f 0 <file>`), and then the file is the input.
+ */
+function onlyWrites(name: string, args: string[], i: number): boolean {
+  if (/^(?:curl|wget|sort)$/.test(name)) return true
+  return /^(?:rsync|scp|uniq)$/.test(name) && i === args.findLastIndex((a) => !a.startsWith("-")) && !args[i - 1]!.startsWith("-") &&
+    args.slice(1, i).some((a) => !a.startsWith("-") && !/^\+?\d+$/.test(a))
+}
+
 /** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
 function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolean {
   return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
@@ -274,7 +285,8 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
         // `grep x -o <file>`: a word that looks written may be read all the same.
-        const decision = ([operation, "read"] as const).map((o) => checkFilePath(file, o, config, scope)).find((d) => !d.allowed)
+        const operations = operation === "write" && onlyWrites(name, args, i) ? ["write" as const] : [operation, "read"] as const
+        const decision = operations.map((o) => checkFilePath(file, o, config, scope)).find((d) => !d.allowed)
         if (decision) return decision
         const held = operation === "read" && i !== excused && (packs || readsFolders(name, args)) ? protectedInside(file, config) : null
         if (held) return held
@@ -458,7 +470,7 @@ export function checkCommandPaths(
   const namesTarget = args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a))
   const target = commandInfo.name === "cp" && !namesTarget ? lastOperands(commandInfo.args)[0] : undefined
   const lastSource = (target ?? 1) - 1
-  // These hand on what a file holds under another name: any word but the last may be such a file, and with -t the last too.
+  // These hand on what a file holds under another name: any word but the last may be such a file, and with -t or as a list (`cp {a,b}`) the last too.
   const handsOn = /^(?:cp|mv|ln|install)$/.test(commandInfo.name)
   const lastWord = args.findLastIndex((a) => !a.startsWith("-"))
   const copiesFolders = commandInfo.name === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))
@@ -481,7 +493,7 @@ export function checkCommandPaths(
     for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
       const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config, scope)
       if (!decision.allowed) return decision
-      const mayBeRead = written.has(i) || (handsOn && (namesTarget || i < lastWord))
+      const mayBeRead = written.has(i) || (handsOn && (namesTarget || i < lastWord || /[{*?[]/.test(arg)))
       const read = mayBeRead ? checkFilePath(file, "read", config, scope) : decision
       if (!read.allowed) return read
       const held = copiesFolders && i < lastSource ? protectedInside(file, config) : null

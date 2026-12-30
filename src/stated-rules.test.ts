@@ -1406,10 +1406,14 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
   expectEach("keys and git's settings there still stop", [`echo x > ${app}/key.pem`, `echo x > ${app}/.git/config`, `echo x > ${app}/secrets.json`], "stopped")
 
   symlinkSync(join(real, "credentials.json"), join(pad, "links", "credentials.json"))
+  writeFileSync(join(app, "credentials.json"), "")
   expectEach("a credentials file there is written and deleted", [
     `echo '{}' > ${app}/credentials.json`,
     `cd ${app} && printf '{}' > credentials.json`,
     `cp a.json ${app}/credentials.json`,
+    `uniq a.json ${app}/credentials.json`,
+    `uniq -c -f 1 a.json ${app}/credentials.json`,
+    `sort a.json -o ${app}/credentials.json`,
     `touch ${app}/credentials`,
     `rm ${app}/credentials.json`,
   ], "allowed")
@@ -1420,6 +1424,10 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `mv -t ${app}/sub ${app}/credentials.json`,
     `cp -t ${app}/sub ${app}/credentials.json`,
     `cp -v ${app}/credentials.json -v ${app}/b.json`,
+    `cp ${app}/{credentials.json,b.json}`,
+    `cp ${app}/c*`,
+    `sort ${app}/credentials.json -o ${app}/b.json`,
+    `rsync -e ssh ${app}/credentials.json -v ${app}/b.json`,
     `mv ${app}/credentials.json -v ${app}/b.json`,
     `cat <> ${app}/credentials.json`,
     `grep -E x -o ${app}/credentials.json`,
