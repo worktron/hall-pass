@@ -68,7 +68,7 @@ describe("redaction", () => {
   })
 
   test("a command still carrying a secret is never sent", () => {
-    const state = redactCommand({ name: "cat", args: ["cat"], assigns: [], stdin: "-----BEGIN PRIVATE KEY-----\nabc" }, HOME)
+    const state = redactCommand({ name: "cat", args: ["cat"], assigns: [], stdin: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG" }, HOME)
     expect(state).toBeNull()
   })
 })

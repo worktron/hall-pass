@@ -273,8 +273,9 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
-        const decision = checkFilePath(file, operation, config, scope)
-        if (!decision.allowed) return decision
+        // `grep x -o <file>`: a word that looks written may be read all the same.
+        const decision = ([operation, "read"] as const).map((o) => checkFilePath(file, o, config, scope)).find((d) => !d.allowed)
+        if (decision) return decision
         const held = operation === "read" && i !== excused && (packs || readsFolders(name, args)) ? protectedInside(file, config) : null
         if (held) return held
       }
@@ -453,11 +454,13 @@ export function checkCommandPaths(
   // args[0] is the command name itself, skip it
   const args = commandInfo.args.slice(1)
   const written = writtenWords(commandInfo.name, args)
-  // The words before the last one are the sources, unless -t names the target first.
-  const target = /^(?:cp|mv|ln|install)$/.test(commandInfo.name) && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? lastOperands(commandInfo.args)[0] : undefined
+  // cp's words before its last one are its sources, unless -t names the target first.
+  const namesTarget = args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a))
+  const target = commandInfo.name === "cp" && !namesTarget ? lastOperands(commandInfo.args)[0] : undefined
   const lastSource = (target ?? 1) - 1
-  // These hand on what a file holds under another name, so their sources are read too.
-  const handsOn = /^(?:mv|ln|install)$/.test(commandInfo.name)
+  // These hand on what a file holds under another name: any word but the last may be such a file, and with -t the last too.
+  const handsOn = /^(?:cp|mv|ln|install)$/.test(commandInfo.name)
+  const lastWord = args.findLastIndex((a) => !a.startsWith("-"))
   const copiesFolders = commandInfo.name === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))
   let unknown: string | undefined
 
@@ -476,10 +479,11 @@ export function checkCommandPaths(
 
     // Every operand of these commands is a file, so a bare name counts too.
     for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
-      const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource && !handsOn ? "copy" : operation, config, scope)
+      const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config, scope)
       if (!decision.allowed) return decision
-      const source = handsOn && (target === undefined || i < lastSource) ? checkFilePath(file, "read", config, scope) : decision
-      if (!source.allowed) return source
+      const mayBeRead = written.has(i) || (handsOn && (namesTarget || i < lastWord))
+      const read = mayBeRead ? checkFilePath(file, "read", config, scope) : decision
+      if (!read.allowed) return read
       const held = copiesFolders && i < lastSource ? protectedInside(file, config) : null
       if (held) return held
     }
