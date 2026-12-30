@@ -193,14 +193,16 @@ function isWritten(name: string, args: string[], i: number): boolean {
 }
 
 /**
- * Whether the written word at `i` is surely not read as well: a known output
- * option's file, or the last word after an input. A number before it may be an
- * option's value (`uniq -f 0 <file>`), and then the file is the input.
+ * Whether the written word at `i` is surely not read as well: `sort <input> -o <file>`,
+ * or `uniq <input> <file>` with the input typed out in full. A word right after
+ * an option may be its value, so there the file may be the input. Only these two
+ * matter: no other command that writes this way can use the throwaway exemption.
  */
 function onlyWrites(name: string, args: string[], i: number): boolean {
-  if (/^(?:curl|wget|sort)$/.test(name)) return true
-  return /^(?:rsync|scp|uniq)$/.test(name) && i === args.findLastIndex((a) => !a.startsWith("-")) && !args[i - 1]!.startsWith("-") &&
-    args.slice(1, i).some((a) => !a.startsWith("-") && !/^\+?\d+$/.test(a))
+  const isOption = (at: number) => args[at]!.startsWith("-")
+  if (name === "sort") return isOption(i) || !isOption(i - 2)
+  return name === "uniq" && i === args.findLastIndex((a) => !a.startsWith("-")) &&
+    args.some((a, at) => at > 0 && at < i && /^[\w./~][\w./~-]*$/.test(a) && !isOption(at - 1))
 }
 
 /** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
