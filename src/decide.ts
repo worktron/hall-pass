@@ -347,7 +347,9 @@ export async function decide(
     const op = redir.op === "write" ? ("write" as const) : ("read" as const)
     const expanded = redir.kind ? [] : substitute(redir.path, values)
     for (const path of [redir.path, ...expanded]) {
-      const decision = redir.kind ? checkFilePath(path, op, config) : checkNamedFiles(path, op, config, scope)
+      const judge = (op: "write" | "read") => (redir.kind ? checkFilePath(path, op, config) : checkNamedFiles(path, op, config, scope))
+      const written = judge(op)
+      const decision = written.allowed && redir.reads ? judge("read") : written
       if (!decision.allowed) {
         debug("redirect-block", { path, op, reason: decision.reason })
         audit.log({ tool: "Bash", input: command, decision: "prompt", reason: `redirect ${decision.reason}`, layer: "paths" })

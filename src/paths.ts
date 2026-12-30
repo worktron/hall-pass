@@ -7,7 +7,7 @@
 
 import type { HallPassConfig } from "./config.ts"
 import { expandTilde, SOURCE_CODE_EXTENSIONS } from "./config.ts"
-import { gitTracksFile, isInsideScratchDir, isScratchDir, realPath } from "./repo.ts"
+import { gitStanding, gitTracksFile, isInsideScratchDir, isScratchDir, realPath } from "./repo.ts"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "path"
 import { existsSync, lstatSync, readdirSync } from "fs"
 import { homedir, userInfo } from "os"
@@ -192,6 +192,20 @@ function isWritten(name: string, args: string[], i: number): boolean {
   return name === "aws"
 }
 
+/**
+ * Whether the written word at `i` is surely not read as well: `sort <input> -o <file>`,
+ * or `uniq <input> <file>`, with every word typed out in full. A word right after
+ * an option may be its value, so there the file may be the input. Only these two
+ * matter: no other command that writes this way can use the throwaway exemption.
+ */
+function onlyWrites(name: string, args: string[], i: number): boolean {
+  if (!args.every((a) => /^[\w./~=,:@%+-]*$/.test(a))) return false
+  const isOption = (at: number) => args[at]!.startsWith("-")
+  if (name === "sort") return isOption(i) || !isOption(i - 2)
+  return name === "uniq" && i === args.findLastIndex((a) => !a.startsWith("-")) &&
+    args.some((a, at) => at > 0 && at < i && !/^[-+]/.test(a) && !isOption(at - 1))
+}
+
 /** `tar -czf <archive> -C <folder> <names>`: the one plain form surely packs only the names. In any other spelling the folder counts as read whole. */
 function packsOnlyNames([, options, , move, folder, ...names]: string[]): boolean {
   return /^-?[cvzjJ]+f$/.test(options ?? "") && move === "-C" && !!folder && !/[$\s]/.test(folder) && names.length > 0 && !names.some((name) => /^[-@]|[$\s]/.test(name))
@@ -273,8 +287,10 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
     for (const path of pathsIn(word).filter((p) => looksLikePath(p) || isThere(p))) {
       for (const file of filesNamed(path, scope)) {
         if (/[*?]/.test(path) && NAMED_SECRET.test(basename(file)) && isScratchDir(dirname(file))) continue
-        const decision = checkFilePath(file, operation, config, scope)
-        if (!decision.allowed) return decision
+        // `grep x -o <file>`: a word that looks written may be read all the same.
+        const operations = operation === "write" && onlyWrites(name, args, i) ? ["write" as const] : [operation, "read"] as const
+        const decision = operations.map((o) => checkFilePath(file, o, config, scope)).find((d) => !d.allowed)
+        if (decision) return decision
         const held = operation === "read" && i !== excused && (packs || readsFolders(name, args)) ? protectedInside(file, config) : null
         if (held) return held
       }
@@ -283,17 +299,27 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   return open
 }
 
+/** A source file named for secrets and nothing more, `secrets.py`: where a project keeps real values beside its code. */
+const ONLY_SECRETS = /^(?:secrets?|credentials?)\.[^.]+$/i
+
 /**
- * True when `filePath` is a source code file its repository tracks. A
- * relative path is read against the hook's working directory, like every
- * other path here; when that is the wrong place, git finds no such file and
- * the path stays protected. One git call, made only for a path that already
- * matched an exempt pattern.
+ * True when `filePath` is source code rather than a place secrets are kept,
+ * from every folder the line could stand in: git tracks it, or its name says
+ * more than "secrets" (`secret_controller_test.rb`) and it is new code git
+ * would add, or a copy in a throwaway folder outside any repository. The new
+ * file and the copy do not count when nobody can say where the path leads.
+ * Git is asked only about a path that already matched an exempt pattern.
  */
-function isTrackedSourceCode(filePath: string): boolean {
+function isSourceCode(filePath: string, scope?: Scope): boolean {
   if (!SOURCE_CODE_EXTENSIONS.has(extname(filePath).toLowerCase())) return false
-  const resolved = resolve(expandTilde(filePath))
-  return gitTracksFile(dirname(resolved), basename(resolved))
+  const path = expandTilde(filePath)
+  const files = isAbsolute(path) ? [path] : scope?.places?.map((place) => resolve(place, path)) ?? [resolve(path)]
+  if (files.every((file) => gitTracksFile(dirname(file), basename(file)))) return true
+  const landings = !scope || scope.mayMakeLinks ? null : landingsIn(filePath, scope)
+  return !!landings?.length && landings.every((file) => {
+    const standing = ONLY_SECRETS.test(basename(file)) ? null : gitStanding(file)
+    return standing === "ours" || (standing === "outside" && isInsideScratchDir(file))
+  })
 }
 
 /**
@@ -328,12 +354,14 @@ type Operation = "read" | "write" | "delete" | "copy"
  */
 export function checkFilePath(filePath: string, operation: Operation, config: HallPassConfig, scope?: Scope): PathDecision {
   // Check protected paths — block ALL operations
-  const exempt = config.paths.exempt_tracked_source_code ?? []
+  const exempt = config.paths.exempt_source_code ?? []
   const publicRead = config.paths.exempt_public_ssh ?? []
-  let trackedSourceCode: boolean | undefined
+  let sourceCode: boolean | undefined
   for (const pattern of config.paths.protected) {
     if (matchesPattern(filePath, pattern)) {
-      if (exempt.includes(pattern) && (trackedSourceCode ??= isTrackedSourceCode(filePath))) continue
+      if (exempt.includes(pattern) && (sourceCode ??= isSourceCode(filePath, scope))) continue
+      // Made up to test with. Reading or copying one still stops: a copied project can bring a real one along.
+      if ((operation === "write" || operation === "delete") && config.paths.loose_in_throwaway?.includes(pattern) && inThrowaway(filePath, scope)) continue
       if (operation === "read" && publicRead.includes(pattern) && isPublicSshFile(filePath)) continue
       return { allowed: false, reason: `matches protected path ${pattern}` }
     }
@@ -442,8 +470,12 @@ export function checkCommandPaths(
   const args = commandInfo.args.slice(1)
   const written = writtenWords(commandInfo.name, args)
   // cp's words before its last one are its sources, unless -t names the target first.
-  const target = commandInfo.name === "cp" && !args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a)) ? lastOperands(commandInfo.args)[0] : undefined
+  const namesTarget = args.some((a) => /^(?:-[a-zA-Z]*t|--target)/.test(a))
+  const target = commandInfo.name === "cp" && !namesTarget ? lastOperands(commandInfo.args)[0] : undefined
   const lastSource = (target ?? 1) - 1
+  // These hand on what a file holds under another name: any word but the last may be such a file, and with -t or as a list (`cp {a,b}`) the last too.
+  const handsOn = /^(?:cp|mv|ln|install)$/.test(commandInfo.name)
+  const lastWord = args.findLastIndex((a) => !a.startsWith("-"))
   const copiesFolders = commandInfo.name === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))
   let unknown: string | undefined
 
@@ -464,6 +496,9 @@ export function checkCommandPaths(
     for (const file of vague ? [arg] : [arg, ...filesNamed(arg, scope)]) {
       const decision = checkFilePath(file, written.has(i) ? "write" : i < lastSource ? "copy" : operation, config, scope)
       if (!decision.allowed) return decision
+      const mayBeRead = written.has(i) || (handsOn && (namesTarget || i < lastWord || /[{*?[]/.test(arg)))
+      const read = mayBeRead ? checkFilePath(file, "read", config, scope) : decision
+      if (!read.allowed) return read
       const held = copiesFolders && i < lastSource ? protectedInside(file, config) : null
       if (held) return held
     }

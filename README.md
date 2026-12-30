@@ -96,7 +96,7 @@ A `SELECT` that calls a function is auto-approved only when the function is know
 Blocks Write/Edit tool calls and Bash commands that target sensitive files. Even safe commands like `cat` can't read protected files. The words of every command are checked, not only those of the usual file commands: `grep`, `sed`, `base64`, `tar`, `rsync`, `curl -T` and a program hall-pass does not know. A word is read as the shell and the disk will: relative to the folder the line is in, braces and wildcards expanded, letter case ignored, links followed. Words that are text (`echo`, a commit message, the pattern `grep` looks for) are not paths.
 
 Default protected paths (always active):
-- `**/credentials*`, `**/secret*` — credential files. A source code file git tracks (`bin/secrets.ts`, `pkg/credentials.go`) is code that handles secrets, not a place they are kept, so these two skip it; an untracked one such as a gitignored `secrets.py` stays protected. Listing either pattern in your own config protects every match again.
+- `**/credentials*`, `**/secret*` — credential files. Source code named for secrets is code that handles them, not a place they are kept, so these two skip a source code file git tracks (`bin/secrets.ts`, `pkg/credentials.go`). They also skip one whose name says more than that one word (`secret_controller_test.rb`) when git would add it, or when it sits in a throwaway folder outside any repository. A file git ignores stays protected, and so does an untracked `secrets.py` or `secret.rs`, one after a `cd` that cannot be read, and one on a line that may make links. In a throwaway folder a `credentials*` file may also be written and deleted, by the rules a `.env` has there; reading, copying, moving or linking one still stops, and so does a line that might. Listing either pattern in your own config protects every match again.
 - `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**` — key directories
 - `**/*.pem`, `**/*id_rsa*` — key files
 
@@ -146,7 +146,7 @@ The audit log from a month of real use said it plainly: in auto mode, a hall-pas
 So hall-pass is mode-aware. In `auto` mode, `plan` mode (which runs shell commands through the same classifier while Claude Code's `useAutoModeDuringPlan` setting is on, its default), and `bypassPermissions` (the user saying "don't ask"), it hands judgment calls to the classifier — it answers nothing, and Claude Code proceeds through its own review. It still answers `ask` for the **hard stops**, in every mode:
 
 - reads of protected paths (`~/.ssh`, `*.pem`, …), and writes, deletes or redirects to those and to read-only ones (`.env`, hall-pass's own files, …), except the reads and copies in Layer 4
-- a hardcoded secret in a command or in file content
+- a hardcoded secret in a command or in file content. A private key counts when some of its text is there, whole or cut off; its `-----BEGIN` line alone does not
 - a known data-exfiltration domain
 - piping downloaded content into a shell (`curl … | bash`), however the shell is started (`| (bash)`, `| sudo bash`, `| source /dev/stdin`). A shell that does not run what the pipe sends is judged like the same command without a pipe: `… | bash -n` checks syntax, `… | bash ./script.sh` runs that file, when it is there
 - code-injecting environment variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, …), and ones that name a program (`GIT_SSH_COMMAND`, `PAGER`, `PSQLRC`, …) unless it is `cat`, `less`, `more` or `true`

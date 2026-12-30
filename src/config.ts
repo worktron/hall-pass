@@ -20,17 +20,17 @@ export interface HallPassConfig {
     read_only: string[];
     no_delete: string[];
     /**
-     * Protected patterns that do not apply to a source code file git tracks
-     * (see isTrackedSourceCode in paths.ts). Derived, not read from config:
+     * Protected patterns that do not apply to source code (see isSourceCode
+     * in paths.ts). Derived, not read from config:
      * the name-only defaults, minus any the user's config lists itself.
      * Absent means every protected match holds.
      */
-    exempt_tracked_source_code?: string[];
+    exempt_source_code?: string[];
     /** Protected patterns that do not stop a READ of a public file in ~/.ssh (isPublicSshFile in paths.ts). Derived like the one above. */
     exempt_public_ssh?: string[];
     /** Read-only patterns that let a file be copied elsewhere: RULE_FILES and the running copy. Derived. */
     copyable?: string[];
-    /** Read-only patterns that do not hold for a file surely inside a throwaway folder (inThrowaway in paths.ts). Derived like the ones above. */
+    /** Patterns that do not stop writing or deleting a file surely inside a throwaway folder (inThrowaway in paths.ts). Derived like the ones above. */
     loose_in_throwaway?: string[];
   };
   /**
@@ -80,13 +80,13 @@ export const DEFAULT_PROTECTED_PATHS = [
 /**
  * The default patterns that match a file by its name alone. A file such as
  * fleet's bin/secrets.ts is code that handles secrets, not a place they are
- * kept, so these two skip a source code file that git tracks: what it holds
- * is already in the repository's history. An untracked source file (a
- * Django secrets.py kept out of the index) stays protected, and so does any
- * data or shell file. A user who lists one of these patterns in their own
- * config gets it back in full.
+ * kept, so these two skip source code: a file git tracks, and new code or a
+ * throwaway copy whose name says more than "secrets". One git ignores stays
+ * protected, and so do an untracked secrets.py and any data or shell file. A
+ * user who lists one of these patterns in their own config gets it back in
+ * full.
  */
-export const DEFAULT_EXEMPT_TRACKED_SOURCE_CODE = ["**/credentials*", "**/secret*"];
+export const DEFAULT_EXEMPT_SOURCE_CODE = ["**/credentials*", "**/secret*"];
 
 /** The default patterns a public file in ~/.ssh matches; a user who lists one in their own config gets it back in full. */
 export const DEFAULT_EXEMPT_PUBLIC_SSH = ["~/.ssh/**", "**/*id_rsa*"];
@@ -96,6 +96,9 @@ export const SOURCE_CODE_EXTENSIONS = new Set([
   ".py", ".rb", ".go", ".rs", ".swift", ".kt", ".java", ".scala",
   ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".m", ".php", ".ex", ".exs",
 ]);
+
+/** Protected default patterns that a file made in a throwaway folder may match: it is made up. */
+const MADE_UP_IN_THROWAWAY = ["**/credentials*"];
 
 /** Default read-only path patterns — reads allowed, writes/deletes blocked. */
 export const DEFAULT_READ_ONLY_PATHS = ["**/.env", "**/.env.*"];
@@ -119,9 +122,9 @@ export const DEFAULT_CONFIG: HallPassConfig = {
     protected: DEFAULT_PROTECTED_PATHS,
     read_only: [...DEFAULT_READ_ONLY_PATHS, ...RULE_FILES],
     copyable: RULE_FILES,
-    loose_in_throwaway: DEFAULT_READ_ONLY_PATHS,
+    loose_in_throwaway: [...DEFAULT_READ_ONLY_PATHS, ...MADE_UP_IN_THROWAWAY],
     no_delete: [],
-    exempt_tracked_source_code: DEFAULT_EXEMPT_TRACKED_SOURCE_CODE,
+    exempt_source_code: DEFAULT_EXEMPT_SOURCE_CODE,
     exempt_public_ssh: DEFAULT_EXEMPT_PUBLIC_SSH,
   },
   audit: {
@@ -155,7 +158,7 @@ function expandConfigPaths(config: HallPassConfig): HallPassConfig {
       protected: config.paths.protected.map(expandTilde),
       read_only: config.paths.read_only.map(expandTilde),
       no_delete: config.paths.no_delete.map(expandTilde),
-      exempt_tracked_source_code: config.paths.exempt_tracked_source_code,
+      exempt_source_code: config.paths.exempt_source_code,
       exempt_public_ssh: config.paths.exempt_public_ssh?.map(expandTilde),
       copyable: config.paths.copyable?.map(expandTilde),
       loose_in_throwaway: config.paths.loose_in_throwaway?.map(expandTilde),
@@ -208,10 +211,10 @@ function mergeConfig(defaults: HallPassConfig, user: Table): HallPassConfig {
       protected: [...defaults.paths.protected, ...isProtected],
       read_only: [...defaults.paths.read_only, ...texts(paths.read_only)],
       no_delete: [...defaults.paths.no_delete, ...texts(paths.no_delete)],
-      exempt_tracked_source_code: defaults.paths.exempt_tracked_source_code?.filter((p) => !isProtected.includes(p)),
+      exempt_source_code: defaults.paths.exempt_source_code?.filter((p) => !isProtected.includes(p)),
       exempt_public_ssh: defaults.paths.exempt_public_ssh?.filter((p) => !isProtected.includes(p)),
       copyable: defaults.paths.copyable?.filter((p) => !texts(paths.read_only).includes(p)),
-      loose_in_throwaway: defaults.paths.loose_in_throwaway?.filter((p) => !texts(paths.read_only).includes(p)),
+      loose_in_throwaway: defaults.paths.loose_in_throwaway?.filter((p) => !texts(paths.read_only).includes(p) && !isProtected.includes(p)),
     },
     audit: {
       enabled: flag(audit.enabled, defaults.audit.enabled),

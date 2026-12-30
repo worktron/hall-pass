@@ -1,6 +1,6 @@
 import { afterAll, describe, test, expect } from "bun:test"
 import { checkEveryWord, checkFilePath, checkCommandPaths, checkWithLinks } from "./paths.ts"
-import { DEFAULT_EXEMPT_TRACKED_SOURCE_CODE, DEFAULT_PROTECTED_PATHS, type HallPassConfig } from "./config.ts"
+import { DEFAULT_EXEMPT_SOURCE_CODE, DEFAULT_PROTECTED_PATHS, type HallPassConfig } from "./config.ts"
 import type { CommandInfo } from "./parser.ts"
 import { rootScope } from "./places.ts"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
@@ -15,7 +15,7 @@ function makeConfig(overrides: Partial<HallPassConfig["paths"]> = {}): HallPassC
       protected: overrides.protected ?? [],
       read_only: overrides.read_only ?? [],
       no_delete: overrides.no_delete ?? [],
-      exempt_tracked_source_code: overrides.exempt_tracked_source_code,
+      exempt_source_code: overrides.exempt_source_code,
     },
     audit: { enabled: false, path: "/tmp/audit.jsonl", keep_days: 60 },
     debug: { enabled: false },
@@ -109,26 +109,28 @@ describe("checkFilePath", () => {
 
   describe("source code named after secrets or credentials", () => {
     // A scratch repository that tracks code named after secrets and one real
-    // data file, and leaves a Django-style secrets.py out of the index, the
-    // way a project keeps real values beside its code.
+    // data file, and leaves a Django-style secrets.py out of the index and
+    // ignores a secret_local.py, the ways a project keeps real values beside
+    // its code.
     const repo = realpathSync(mkdtempSync(resolve(tmpdir(), "hall-pass-paths-")))
     const git = (...args: string[]) => {
       const r = Bun.spawnSync(["git", "-C", repo, ...args], { stdout: "ignore", stderr: "pipe" })
       if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`)
     }
     const tracked = ["bin/secrets.ts", "bin/secrets.test.ts", "pkg/credentials.go", "Sources/Credentials.swift", "secrets.json"]
-    const untracked = ["app/secrets.py", "web/credentials.php", "bin/secret_new.ts"]
+    const untracked = ["app/secrets.py", "web/credentials.php", "app/secret_local.py"]
     git("init", "-q")
     for (const file of [...tracked, ...untracked]) {
       mkdirSync(dirname(resolve(repo, file)), { recursive: true })
       writeFileSync(resolve(repo, file), "x\n")
     }
     git("add", ...tracked)
+    writeFileSync(resolve(repo, ".gitignore"), "secret_local.py\n")
     afterAll(() => rmSync(repo, { recursive: true, force: true }))
 
     const defaults = makeConfig({
       protected: DEFAULT_PROTECTED_PATHS,
-      exempt_tracked_source_code: DEFAULT_EXEMPT_TRACKED_SOURCE_CODE,
+      exempt_source_code: DEFAULT_EXEMPT_SOURCE_CODE,
     })
 
     test("tracked source files are not secret stores", () => {
@@ -138,10 +140,22 @@ describe("checkFilePath", () => {
       }
     })
 
-    test("untracked source files stay protected: they may hold real values", () => {
+    test("source files kept out of git stay protected: they may hold real values", () => {
       for (const file of untracked) {
-        expect(checkFilePath(resolve(repo, file), "read", defaults).allowed).toBe(false)
+        expect(checkFilePath(resolve(repo, file), "read", defaults, rootScope()).allowed).toBe(false)
       }
+    })
+
+    test("new code named for more than secrets is free, there or not yet", () => {
+      for (const file of ["bin/secret_new.ts", "new/folder/credentials_controller.rb"]) {
+        for (const operation of ["read", "write"] as const) expect(checkFilePath(resolve(repo, file), operation, defaults, rootScope()).allowed).toBe(true)
+      }
+    })
+
+    test("new code stays protected when nobody can say where its path leads", () => {
+      expect(checkFilePath(resolve(repo, "bin/secret_new.ts"), "read", defaults).allowed).toBe(false)
+      expect(checkFilePath("bin/secret_new.ts", "read", defaults, rootScope()).allowed).toBe(false)
+      expect(checkFilePath(resolve(repo, "bin/secret_new.ts"), "read", defaults, { ...rootScope(), mayMakeLinks: true }).allowed).toBe(false)
     })
 
     test("data files stay protected, tracked or not", () => {

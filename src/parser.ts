@@ -93,6 +93,8 @@ export interface RedirectInfo {
   path: string
   /** Whether this is a write (>, >>) or read (<) redirect */
   op: "write" | "read"
+  /** Set on a write that opens the file for reading too (`<>`). */
+  reads?: true
   /**
    * Set when the word is not a file path: the delimiter of a heredoc, the
    * text of a herestring (`<<<"$X"`), or a file descriptor (`2>&1`, `>&-`).
@@ -302,6 +304,7 @@ export function extractRedirects(node: unknown, vars?: LiteralVars): RedirectInf
       const isFd = (op === REDIR.dupIn || op === REDIR.dupOut) && /^(\d+-?|-)$/.test(path)
       const isWrite = op !== undefined && (WRITE_OPS.has(op) || (op === REDIR.dupOut && !isFd))
       const info: RedirectInfo = { path, op: isWrite ? "write" : "read" }
+      if (op === REDIR.readWrite) info.reads = true
       if (op === REDIR.hdoc || op === REDIR.dashHdoc || op === REDIR.wordHdoc) info.kind = "heredoc"
       else if (isFd) info.kind = "fd"
       results.push(info)

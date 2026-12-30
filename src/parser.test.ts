@@ -194,7 +194,7 @@ describe("extractRedirects", () => {
   })
 
   test("<> classified as write (read-write can truncate)", async () => {
-    expect(await redirectsIn("cmd <> out")).toEqual([{ path: "out", op: "write" }])
+    expect(await redirectsIn("cmd <> out")).toEqual([{ path: "out", op: "write", reads: true }])
   })
 
   test("< classified as read", async () => {

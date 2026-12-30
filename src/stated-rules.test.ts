@@ -6,7 +6,8 @@
  * home, project and temp folder of its own (judge-lines.ts).
  */
 import { describe, test, expect, afterAll } from "bun:test"
-import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "fs"
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
+import { tmpdir } from "os"
 import { join, resolve } from "path"
 import { DEFAULT_CONFIG, withRunningCopy } from "./config.ts"
 import { decide, failed, findShfmt } from "./decide.ts"
@@ -1402,7 +1403,83 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `ln -s ${real} ${pad}/l && bash -c 'echo A=1 > ${pad}/l/.env'`,
     `bun ${pad}/swap.ts && echo A=1 > ${app}/.env`,
   ], "stopped")
-  expectEach("keys and git's settings there still stop", [`echo x > ${app}/key.pem`, `echo x > ${app}/.git/config`, `echo x > ${app}/credentials.json`], "stopped")
+  expectEach("keys and git's settings there still stop", [`echo x > ${app}/key.pem`, `echo x > ${app}/.git/config`, `echo x > ${app}/secrets.json`], "stopped")
+
+  symlinkSync(join(real, "credentials.json"), join(pad, "links", "credentials.json"))
+  writeFileSync(join(app, "credentials.json"), "")
+  expectEach("a credentials file there is written and deleted", [
+    `echo '{}' > ${app}/credentials.json`,
+    `cd ${app} && printf '{}' > credentials.json`,
+    `cp a.json ${app}/credentials.json`,
+    `uniq a.json ${app}/credentials.json`,
+    `uniq -c -f 1 a.json ${app}/credentials.json`,
+    `sort a.json -o ${app}/credentials.json`,
+    `touch ${app}/credentials`,
+    `rm ${app}/credentials.json`,
+  ], "allowed")
+  expectEach("reading one, handing it on, a real one and one that is not surely there still stop", [
+    `cat ${app}/credentials.json`,
+    `cp ${app}/credentials.json ${app}/b.json`,
+    `mv ${app}/credentials.json ${app}/b.json`,
+    `mv -t ${app}/sub ${app}/credentials.json`,
+    `cp -t ${app}/sub ${app}/credentials.json`,
+    `cp -v ${app}/credentials.json -v ${app}/b.json`,
+    `cp ${app}/{credentials.json,b.json}`,
+    `cp ${app}/c*`,
+    `sort ${app}/credentials.json -o ${app}/b.json`,
+    `rsync -e ssh ${app}/credentials.json -v ${app}/b.json`,
+    `mv ${app}/credentials.json -v ${app}/b.json`,
+    `cat <> ${app}/credentials.json`,
+    `grep -E x -o ${app}/credentials.json`,
+    `uniq -f 0 ${app}/credentials.json`,
+    `uniq -f "$N" ${app}/credentials.json`,
+    `uniq $X ${app}/credentials.json`,
+    `uniq {-f,1} ${app}/credentials.json`,
+    `uniq +1 ${app}/credentials.json`,
+    `uniq $X 1 ${app}/credentials.json`,
+    `sort -T -o ${app}/credentials.json`,
+    `sort $X -o ${app}/credentials.json`,
+    `base64 -i ${app}/credentials.json -o ${app}/b.txt`,
+    `sed -n p ${app}/credentials.json`,
+    `ln ${app}/credentials.json ${app}/b.json`,
+    `cp ${real}/credentials.json ${app}/credentials.json`,
+    `cp ${app}/credentials.json ${real}/credentials.json`,
+    `echo '{}' > ${real}/credentials.json`,
+    "echo '{}' > credentials.json",
+    `cd ${app}; echo '{}' > credentials.json`,
+    `echo '{}' > ${pad}/links/credentials.json`,
+    `ln -s ${real} ${pad}/l && echo '{}' > ${pad}/l/credentials.json`,
+    `bun ${pad}/swap.ts && echo '{}' > ${app}/credentials.json`,
+  ], "stopped")
+
+  // A copy with no repository around it, as `git archive` makes, and what a real project keeps out of git.
+  // Outside this checkout, whose git ignores the folder these tests run in.
+  const plain = realpathSync(mkdtempSync(join(tmpdir(), "hall-pass-plain-")))
+  afterAll(() => rmSync(plain, { recursive: true, force: true }))
+  writeFileSync(join(real, ".gitignore"), "secret_local.py\n")
+  symlinkSync(join(real, "secret_local.py"), join(plain, "secret_link.py"))
+  expectEach("source code named for more than secrets is free there and in its own project", [
+    `cat -n ${plain}/secret_controller_test.rb`,
+    `cd ${plain} && cat {user,secret}_controller_test.rb`,
+    `cd ${plain} && for f in user_test.rb secret_test.rb; do cat $f; done`,
+    `cat ${real}/secret_new.rs`,
+    `cd ${real} && grep -n x secret_new.rs | head`,
+    `echo x > ${real}/secret_new.rs`,
+    "cat credentials_controller.rb",
+  ], "allowed")
+  expectEach("a file secrets are kept in still stops", [
+    `cat ${plain}/secrets.py`,
+    `cat ${plain}/secrets.yml`,
+    `cat ${plain}/secret_link.py`,
+    `cat ${real}/secrets.py`,
+    `cat ${real}/secret_local.py`,
+    `cat ${real}/secrets.yml`,
+    `cat ${real}/secrets.json`,
+    "cat HOME/secret_settings.py".replace("HOME", home),
+    "cd $X && cat secrets.py",
+    "cd $X && cat secret_local.py",
+    `ln -s ${real} ${pad}/m && cat ${pad}/m/secret_local.py`,
+  ], "stopped")
 
   test("the edit tools and a Codex patch follow the same rule", async () => {
     const deps = { config: DEFAULT_CONFIG, shfmtBin: findShfmt(), debug() {}, audit: { log() {}, event() {} }, cwd: project, mode: "auto" }
@@ -1412,8 +1489,8 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
       (await decide("Edit", { file_path: file, new_string: "A=1" }, deps)).decision,
       (await decide("apply_patch", patch(file), deps)).decision,
     ]
-    expect(await answers(join(app, ".env"))).toEqual(["allow", "allow", "allow"])
-    for (const file of [join(real, ".env"), join(pad, "links", ".env"), join(pad, "linked", ".env")]) expect(await answers(file)).toEqual(["ask", "ask", "ask"])
+    for (const file of [join(app, ".env"), join(app, "credentials.json"), join(real, "secret_new.rs")]) expect(await answers(file)).toEqual(["allow", "allow", "allow"])
+    for (const file of [join(real, ".env"), join(pad, "links", ".env"), join(pad, "linked", ".env"), join(real, "credentials.json"), join(real, "secrets.py"), join(real, "secret_local.py")]) expect(await answers(file)).toEqual(["ask", "ask", "ask"])
   })
 
   const OFF = "core.hooksPath=/dev/null"

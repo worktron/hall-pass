@@ -26,12 +26,33 @@ const SECRET_PATTERNS: { type: string; pattern: RegExp }[] = [
   { type: "OpenAI API key", pattern: /\bsk-(?:proj|svcacct|[a-zA-Z0-9])[a-zA-Z0-9_-]{20,}\b/ },
   // Slack tokens
   { type: "Slack token", pattern: /\bxox[baprs]-[0-9a-zA-Z-]{10,}\b/ },
-  // PEM private keys
-  { type: "PEM private key", pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
   // Generic "Bearer" tokens in headers (common in curl commands)
   { type: "Bearer token", pattern: /Bearer\s+[0-9a-zA-Z_.-]{20,}/ },
   { type: "Bearer token", pattern: /authorization['"]?\s*[:=]\s*['"]?bearer\s+[\w.-]{20,}/i },
 ]
+
+const KEY_HEADER = /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/g
+
+/** How far past its header a key's own text starts, an encrypted key's two header lines included. */
+const NEAR_HEADER = 200
+
+/** The letters every real private key starts with, and more of the key after them. */
+const KEY_START = /(?:MI[IGH]|MC4C|MHcC|b3BlbnNzaC1rZXkt)[A-Za-z0-9+/=]{40,}/
+
+/**
+ * A private key's header with key text after it, whole or cut off, or with a
+ * key's text anywhere else. The header alone is prose or a test of redaction,
+ * and holds no secret. Line breaks, indents, quotes and escapes all end a run
+ * of key text, so none of them has to be known here.
+ */
+function holdsPrivateKey(text: string): boolean {
+  const headers = [...text.matchAll(KEY_HEADER)]
+  if (headers.length > 0 && KEY_START.test(text)) return true
+  return headers.some((header) => {
+    const after = text.slice(header.index + header[0].length).replace(/[ \t]+/g, " ").slice(0, NEAR_HEADER)
+    return /[A-Za-z0-9+/=]{16,}/.test(after)
+  })
+}
 
 /**
  * Scan a string for hardcoded secrets.
@@ -46,5 +67,6 @@ export function detectSecret(text: string): SecretMatch | null {
       return { type, preview }
     }
   }
+  if (holdsPrivateKey(text)) return { type: "PEM private key", preview: "-----BEG..." }
   return null
 }
