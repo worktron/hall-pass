@@ -50,13 +50,15 @@ export interface Scope {
   mayMakeLinks: boolean
   /** Every path at which something in the script, or around it, may put a link; null when one cannot be named. */
   madeLinks: string[] | null
-  /** True when nothing in the script, or around it, can put another repository in the place of one that is there: every word is typed out and none is git's own folder, and no command deletes a folder, makes a link or makes a checkout elsewhere. */
+  /** True when nothing in the script, or around it, can put another repository in the place of one that is there: every word is typed out and none is git's own folder, and no command deletes one, makes a link or makes a checkout elsewhere. */
   repositoriesStay: boolean
+  /** True when the script, or one around it, may hold a file pattern with a group (`*(N)`, `?(a)`): its word is read without the pattern, so it can name other files than it seems to. */
+  groupedPatterns: boolean
 }
 
 /** A script with nothing around it: it starts in the hook's cwd, with the hook's environment. */
 export function rootScope(cwd?: string, metamaxHome?: string): Scope {
-  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, madeLinks: [], repositoriesStay: true }
+  return { places: cwd ? [cwd] : null, tmpdirTrusted: true, pagerTrusted: true, splitsOnSpaces: true, metamaxHome: metamaxHome?.replace(/(.)\/+$/, "$1") || null, mayMakeLinks: false, madeLinks: [], repositoriesStay: true, groupedPatterns: false }
 }
 
 /**
@@ -94,7 +96,8 @@ export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], tex
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
     madeLinks: outer.madeLinks,
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
-    repositoriesStay: outer.repositoriesStay && !mayNameGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || removesFolders(c)),
+    repositoriesStay: outer.repositoriesStay && !mayNameGitFolder(text) && !commands.some((c) => mayMakeLink(c, GIT_STAYS_IN_PLACE) || unwrapCommand(c).name === "rm"),
+    groupedPatterns: outer.groupedPatterns || /[*?+@!]\(/.test(text),
   }
   const made = linksMade(scope, commands)
   scope.madeLinks = made && outer.madeLinks && [...outer.madeLinks, ...made]
@@ -224,15 +227,10 @@ const GIT_STAYS_IN_PLACE = /^(?:init|config|add|commit|status|log|diff|show|rev-
  * Whether a script could name git's own folder. A word the shell still fills
  * in (`$A$B`, `.g*`, `{.,}git`, `$'\x2egit'`) could be it, so only a script typed
  * out in full, with no `.git` and none of git's variables in it, surely does not.
- * `core.worktree` and `--work-tree` point a repository at files elsewhere.
+ * `core.worktree` and `--work-tree` point a repository at files elsewhere, and
+ * a section git config renames can bring such a key along.
  */
-const mayNameGitFolder = (text: string): boolean => /[$`*?[{]|\.git(?![\w-])|GIT_|core\.worktree|--work-tree/i.test(text.replace(/\\\n|['"\\]/g, ""))
-
-/** An `rm` that may take a folder, and the repository in it, away; one told only files cannot. */
-function removesFolders(raw: CommandInfo): boolean {
-  const { name, args } = unwrapCommand(raw)
-  return name === "rm" && args.slice(1).some((a) => a.startsWith("-") && !/^-[fiv]+$/.test(a))
-}
+const mayNameGitFolder = (text: string): boolean => /[$`*?[{]|\.git(?![\w-])|GIT_|\w\.worktree\b|--work-tree|--ren|rename-section/i.test(text.replace(/\\\n|['"\\]/g, ""))
 
 /** `plainGit`: the git commands that do not count. */
 function mayMakeLink(raw: CommandInfo, plainGit: RegExp): boolean {

@@ -37,6 +37,8 @@ export interface GitRepo {
   allWorked?: boolean
   /** The repository found there now is the one the command will meet (Scope.repositoriesStay). */
   stays?: boolean
+  /** A word may name other files than it seems to (Scope.groupedPatterns). */
+  grouped?: boolean
 }
 
 /**
@@ -534,7 +536,7 @@ function checkKnownSettings(
   // git merge-file — prints with -p, else writes its first file. Which files
   // those may be is the path check's to say (checkEveryWord), as for cp.
   // One it cannot read for certain is an unknown subcommand.
-  if (subcommand === "merge-file" && readMergeFile(["git", ...args])) return safe
+  if (subcommand === "merge-file" && !repo?.grouped && readMergeFile(["git", ...args])) return safe
 
   // Known safe subcommands (built-in set, plus any added via config)
   if (SAFE_SUBCOMMANDS.has(subcommand)) return safe

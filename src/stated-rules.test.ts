@@ -1582,11 +1582,11 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
   repository(pointed, NETWORK)
   appendFileSync(join(pointed, ".git", "config"), `[core]\n\tworktree = ${real}\n`)
   mkdirSync(join(app, "sub"))
+  symlinkSync(app, join(project, "to-app"))
   const DISCARDS = ["checkout .", "checkout -q -- .", "checkout HEAD -- .", "restore .", "restore --staged --worktree .", "reset --hard", "reset -q --hard HEAD~1"]
   expectEach("every change is discarded in a repository that lives there whole", [
     ...DISCARDS.flatMap((d) => [`git -C ${app} ${d}`, `git -C '${app}/' ${d}`, `cd ${app} && git ${d}`]),
     `git -C ${app} checkout -q . && git -C ${app} status --short`,
-    `git -C ${app} checkout -q . && rm -f ${app}/probe.test.ts`,
     `cd ${pad}; git -C ${app} checkout .`,
   ], "allowed")
   expectEach("every change is discarded where the session itself stands in one", DISCARDS.map((d) => `git ${d}`), "allowed", app)
@@ -1618,6 +1618,9 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `rm -rf ${app} && git -C ${real} worktree add ${app} && git -C ${app} reset --hard`,
     `for i in 1 2; do git -C ${app} checkout .; rm -rf ${app}; ln -s ${real} ${app}; done`,
     `bun ${pad}/swap.ts && git -C ${app} checkout .`,
+    `rm -f ${project}/to-app && mkdir ${project}/to-app && git -C ${project}/to-app checkout .`,
+    `git -C ${app} config foo.worktree ${real}; git -C ${app} config --rename-section foo core; git -C ${app} checkout .`,
+    `git -C ${app} config rename-section foo core; git -C ${app} checkout .`,
   ], "reviewed")
   expectEach("the forms that do more than discard, and git clean, are still reviewed there", [
     `git -C ${app} reset`, `git -C ${app} reset --soft HEAD~1`, `git -C ${app} checkout -B dev .`, `git -C ${app} checkout -f .`, `git -C ${app} branch -D x`,
@@ -1635,7 +1638,7 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
   ], "stopped")
   expectEach("git merge-file reads the others, and every file it prints", [`git merge-file -p ${mine} b c`, `git merge-file -p a ${mine} c`, `git merge-file a b ${mine}`, `git merge-file -p -L -e ${mine} b c`, `git merge-file -p -L -m -- a ${mine} c`], "stopped")
   expectEach("git merge-file hall-pass cannot place is still reviewed", [`git -C ${app} merge-file -p a b c`, "git merge-file -p --no-stdout .env b c", "git merge-file --diff-algo histogram .env b c", "git merge-file -qL -L .env b c", `git merge-file -pqL -L ${mine} b c`,
-    "git merge-file --end-of-options -1/../.env b c", "F='.env b c'; git merge-file $F", "F='x .env'; git merge-file -L $F b c", "git merge-file {-q,.env} b c", "git merge-file -L '{x,-p}' .env b c", "git merge-file *", "git merge-file $(cat x) b c", "git merge-file -p $(cat x) b c"], "reviewed")
+    "git merge-file --end-of-options -1/../.env b c", "F='.env b c'; git merge-file $F", "F='x .env'; git merge-file -L $F b c", "git merge-file {-q,.env} b c", "git merge-file -L '{x,-p}' .env b c", "git merge-file *", "git merge-file .e*(N) b c", "git merge-file .e?(n)v b c", "git merge-file $(cat x) b c", "git merge-file -p $(cat x) b c"], "reviewed")
 })
 
 test("an edit through a link is an edit of the file it leads to", async () => {
