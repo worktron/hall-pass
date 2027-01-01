@@ -68,8 +68,12 @@ export interface CommandInfo {
    * would have to be read (and could change before the command runs).
    */
   stdin?: string
-  /** True when a redirect of its own, or of a group it is in, feeds it (`< file.sql`, a heredoc), so nothing further out does. */
-  ownInput?: true
+  /**
+   * Set when a redirect of its own, or of a group it is in, feeds it: "certain"
+   * for a heredoc or a file by name, so nothing further out does, "maybe" for
+   * one that can lead back out (`<&0`, `< /dev/stdin`, `< "$F"`).
+   */
+  ownInput?: "certain" | "maybe"
   /**
    * True when this command is the right-hand side of a pipe, so its standard
    * input is whatever the left-hand side produced.
@@ -147,8 +151,9 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     if (stdin !== null && inner.length > 0 && !inner[0]!.ownInput) inner[0]!.stdin = stdin
     const readers = sharesInput(n.Cmd) ? inner : inner.slice(0, 1)
     // `python3 - <<< "$(curl …)"` and `bash < <(curl …)` are `curl … | …`.
-    if (n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) for (const reader of readers) if (!reader.ownInput) Object.assign(reader, { stdinFromPipe: true, fetched: true })
-    if (n.Redirs.some(isInput)) for (const reader of readers) reader.ownInput = true
+    if (n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) for (const [i, reader] of readers.entries()) if (i === 0 || reader.ownInput !== "certain") Object.assign(reader, { stdinFromPipe: true, fetched: true })
+    const inputs = n.Redirs.filter(isInput)
+    if (inputs.length > 0) for (const reader of readers) if (reader.ownInput !== "certain") reader.ownInput = inputs.every(isItsOwn) ? "certain" : "maybe"
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
     for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
@@ -165,7 +170,7 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
     const download = left.some((c) => isDownload(c.args))
     // In a loop or a branch a later command counts only for a download: most read nothing.
-    const readers = group ? right : right.filter((c, i) => i === 0 || (download && !c.ownInput && sharesInput((n.Y as Record<string, unknown>).Cmd)))
+    const readers = group ? right : right.filter((c, i) => i === 0 || (download && c.ownInput !== "certain" && sharesInput((n.Y as Record<string, unknown>).Cmd)))
     // What a pipe inside the group hands on is not this one's text.
     const prints = left.filter((c) => !c.expanded)
     const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
@@ -198,6 +203,13 @@ const sharesInput = (cmd: unknown): boolean => /^(?:Subshell|Block|(?:If|While|F
 
 /** Whether a redirect feeds the command's standard input, and not another descriptor. */
 const isInput = (r: Record<string, unknown>): boolean => (READS.has(r.Op) || r.Op === REDIR.dupIn || r.Op === REDIR.readWrite) && (!r.N || (r.N as Record<string, unknown>).Value === "0")
+
+/** Whether an input redirect surely reads something other than the input around it. */
+function isItsOwn(r: Record<string, unknown>): boolean {
+  if (r.Op !== REDIR.in) return r.Op === REDIR.hdoc || r.Op === REDIR.dashHdoc || r.Op === REDIR.wordHdoc
+  const word = r.Word as Record<string, unknown>
+  return isFullyLiteral(word) && !/(?:^|\/)(?:dev|proc)\//.test(extractWordValue(word) ?? "/dev/")
+}
 
 const READS: ReadonlySet<unknown> = new Set([REDIR.in, REDIR.wordHdoc, REDIR.hdoc, REDIR.dashHdoc])
 const WRAPS = /^(?:timeout|nice|nohup|env|command|exec|sudo|time|caffeinate)$/
