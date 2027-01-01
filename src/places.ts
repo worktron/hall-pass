@@ -234,6 +234,7 @@ const mayNameGitFolder = (text: string): boolean => /[$`*?[{]|\.git(?![\w-])|GIT
 
 /** `plainGit`: the git commands that do not count. */
 function mayMakeLink(raw: CommandInfo, plainGit: RegExp): boolean {
+  if (raw.expanded) return false   // its body is among the commands
   const { name, args, path } = unwrapCommand(raw)
   if (path !== undefined && !/^\/(?:usr\/)?bin\/[\w[]+$/.test(path)) return true
   // A plain cp follows a link; with -R, -P or -a it copies the link itself.

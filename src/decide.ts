@@ -23,13 +23,14 @@ import { createEvalContext, evaluateBashCommand, type EvalContext, type EvalResu
 import { PIPE_SHELLS } from "./safelist.ts"
 import { ignoresPipedInput } from "./inspectors.ts"
 import { literalVariables, writesUnnamed } from "./vars.ts"
+import { expandFunctions } from "./functions.ts"
 import { metamaxHomeOf, rootScope, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { findLandingEvals, LANDING_FOLDER } from "./metamax-scripts.ts"
 import { detectSecret, keepKeyOut } from "./secrets.ts"
 import { redactedStart } from "./redact.ts"
 import { detectExfilDomain } from "./network.ts"
 import { NAMES_REPOSITORY, ranBeside } from "./git.ts"
-import { gateWrite, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
+import { gateWrite, worstVerdict, GATE_MESSAGE, GATE_REASON } from "./metamax-gate.ts"
 import { parseApplyPatch, checkPatch } from "./patch.ts"
 import { commandVariants, possibleValues, substitute, hasPlaceholder, type PossibleValues } from "./values.ts"
 import type { CommandInfo } from "./parser.ts"
@@ -236,11 +237,13 @@ export async function decide(
   // Claude Code runs commands in zsh: a line bash cannot read is read as zsh.
   // The rules were written for bash, so such a line can be stopped, never allowed.
   const inBash = await parseLine(command, "bash", shfmtBin)
-  const ast = inBash ?? (await parseLine(command, "zsh", shfmtBin))
+  const typed = inBash ?? (await parseLine(command, "zsh", shfmtBin))
+  // Every rule below reads a call of a function the line defines as what the function runs.
+  const { ast, names: functions, unsure } = expandFunctions(typed)
 
   // -- Refusals, ahead of every check that asks: a yes to that question would run the whole line --
 
-  const gate = ast === null ? null : gateWrite(ast, command, { shfmtBin, port: deps.metamaxPort })
+  const gate = worstVerdict([...new Set([typed, ast])].map((tree) => (tree === null ? null : gateWrite(tree, command, { shfmtBin, port: deps.metamaxPort }))))
   if (gate === "write") {
     debug("metamax-gate", gate)
     audit.log({ tool: "Bash", input: command, decision: "block", reason: GATE_REASON, layer: "metamax-gate" })
@@ -280,7 +283,7 @@ export async function decide(
   // folder (metamax-scripts.ts), as long as the line cannot change
   // METAMAX_HOME.
   const root = rootScope(deps.cwd, deps.metamaxHome)
-  let landingEvals = findLandingEvals(ast, root.metamaxHome, command)
+  let landingEvals = findLandingEvals(typed, root.metamaxHome, command)
   const metamaxHome = metamaxHomeOf(root.metamaxHome, ast, command, landingEvals)
   if (!metamaxHome) landingEvals = new Set()
   const known = literalVariables(ast, metamaxHome ? { evals: landingEvals, folder: `${metamaxHome}/${LANDING_FOLDER}`, inherited: deps.landingScripts } : undefined)
@@ -332,7 +335,8 @@ export async function decide(
   // Variables that load code, however the line sets them: export, declare, a plain assignment.
   const assigns = extractAllAssigns(ast, known)
   // The walk over the line may miss a command in what only zsh reads.
-  const runsUnseen = inBash === null || hidesCommand(ast, command, assigns)
+  const given = commandInfos.filter((c) => c.expanded).flatMap((c) => c.args.map((value) => ({ value })))
+  const runsUnseen = inBash === null || unsure || hidesCommand(ast, command, [...assigns, ...given])
   const gitMoved = assigns.some(({ name }) => NAMES_REPOSITORY.test(name))
   for (const { name, value } of assigns) {
     if (injectsCode(name, value)) {
@@ -398,6 +402,7 @@ export async function decide(
 
   // -- Per-command evaluation --
   const ctx = createEvalContext(config, commandInfos, shfmtBin, deps.cwd, scope)
+  ctx.functions = functions
   ctx.gitMoved = gitMoved
   ctx.allWorked = stopsAtFailure(ast)
   ctx.startupFile.maySet = maySetEnv(command, commandInfos, assigns)
@@ -410,10 +415,12 @@ export async function decide(
   for (const cmdInfo of commandInfos) {
     ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
-    const ways = waysToRead(cmdInfo, values, scope)
-    // An `eval` may have given the variable another value than the line's own.
-    if (writesAny) ways.push(unwrapCommand(cmdInfo, scope).args)
-    ctx.earlier = strictCtx.earlier = [...ctx.earlier, ways, ...ranBeside(ctx.ranInside, [...ways, cmdInfo.args, unwrapCommand(cmdInfo, scope).args])]
+    if (!cmdInfo.expanded) {
+      const ways = waysToRead(cmdInfo, values, scope)
+      // An `eval` may have given the variable another value than the line's own.
+      if (writesAny) ways.push(unwrapCommand(cmdInfo, scope).args)
+      ctx.earlier = strictCtx.earlier = [...ctx.earlier, ways, ...ranBeside(ctx.ranInside, [...ways, cmdInfo.args, unwrapCommand(cmdInfo, scope).args])]
+    }
     // The reason names the command a wrapper hid (`timeout foo` is "unknown: foo"); weekly.ts reads it from a replay.
     debug("eval", { name: cmdInfo.name, decision: result.decision, reason: "reason" in result ? result.reason : undefined })
 

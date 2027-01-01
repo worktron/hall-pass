@@ -84,6 +84,10 @@ export interface CommandInfo {
   landingEval?: true
   /** True when a download reaches this command: piped in, or run by a substitution in its words or its input. */
   fetched?: true
+  /** True for a call of a function the line defines, whose body stands beside it (functions.ts): only its own words are left to judge. */
+  expanded?: true
+  /** True when another command runs this one (`command ls`, `env ls`), which finds a program and never a function. */
+  program?: true
   /** The text piped in, when `echo` or `printf` writes it out on the line: what xargs hands on. */
   pipedText?: string
 }
@@ -154,7 +158,8 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     // Every command of a group shares the pipe: `| { true; python3 -; }`.
     const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
     const readers = group ? right : right.slice(0, 1)
-    const pipedText = left.length === 1 ? printedText(left[0]!) : undefined
+    const prints = left.filter((c) => !c.expanded)
+    const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
     for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
     return [...left, ...right]
   }
@@ -216,7 +221,7 @@ function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo |
   while (args[0] === "") args.shift()
   if (args.length === 0) return null
   const name = args[0]!.split("/").pop()!
-  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n), ...(runsDownload(n.Args) && { fetched: true as const }) }
+  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n), ...(runsDownload(n.Args) && { fetched: true as const }), ...(n.Expanded === true && { expanded: true as const }) }
 }
 
 /**

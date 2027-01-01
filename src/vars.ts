@@ -476,7 +476,7 @@ function unquotedText(word: Node): string {
 }
 
 /** The text of a Word made only of literal parts, or null if the shell would expand any of it. */
-function literalText(word: Node, quoting: "none" | "double" = "none"): string | null {
+export function literalText(word: Node, quoting: "none" | "double" = "none"): string | null {
   const parts = word.Parts as Node[] | undefined
   if (!parts) return null
   let text = ""
