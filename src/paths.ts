@@ -184,6 +184,32 @@ function lastOperands(args: string[]): number[] {
   return words.slice(Math.max(from, 0))
 }
 
+/** Options of `git merge-file` that take no value and do not say where the result goes, and those whose value is the next word. */
+const MERGE_FILE_PLAIN = /^(?:-q+|-L.+|--(?:quiet|ours|theirs|union|diff3|zdiff3|object-id)|--(?:marker-size|diff-algorithm)=.*)$/
+const MERGE_FILE_VALUE = /^(?:-L|--marker-size|--diff-algorithm)$/
+
+/**
+ * `git merge-file` read as git reads it: the places of its files, and of the
+ * one it writes, which is the first unless -p or --stdout has it print. Null
+ * when the reading is not sure: an option not spelled as here, one of git's
+ * own before it (`-C` moves where its files are), or a word the shell may turn
+ * into others. Null too for any other command.
+ */
+export function readMergeFile(args: string[]): { files: number[]; writes: number[] } | null {
+  if (args[0] !== "git" || args[1] !== "merge-file" || args.some((a) => /[*?[{$`]/.test(a))) return null
+  const files: number[] = []
+  let prints = false
+  for (let i = 2, ended = false; i < args.length; i++) {
+    const arg = args[i]!
+    if (ended || !arg.startsWith("-")) files.push(i)
+    else if (arg === "--") ended = true
+    else if (MERGE_FILE_VALUE.test(arg)) i++
+    else if (/^-q*pq*$/.test(arg) || arg === "--stdout") prints = true
+    else if (!MERGE_FILE_PLAIN.test(arg)) return null
+  }
+  return { files, writes: prints ? [] : files.slice(0, 1) }
+}
+
 /** Whether the word at `i` is a file the command writes. */
 function isWritten(name: string, args: string[], i: number): boolean {
   if (OUTPUT_OPTION.test(args[i - 1] ?? "") || OUTPUT_WORD.test(args[i]!)) return true
@@ -264,6 +290,12 @@ export function checkEveryWord({ name, args: written }: CommandInfo, config: Hal
   const open: PathDecision = { allowed: true, reason: "" }
   if (NO_FILE_WORDS.has(name)) return open
   // git's words are branches and paths in the repository, but for a file it is told to write.
+  const merge = name === "git" && readMergeFile(args)
+  if (merge) {
+    // Git's own reading says which words are files, so none is passed over for how it looks or what is before it.
+    const decisions = merge.files.flatMap((i) => (merge.writes.includes(i) ? ["write" as const, "read" as const] : ["read" as const]).map((o) => checkNamedFiles(args[i]!, o, config, scope)))
+    return decisions.find((d) => !d.allowed) ?? open
+  }
   const onlyWritten = name === "git" && !args.includes("--no-index")
   if (name === "find" && !args.some((a) => /^-(?:exec|ok|delete|fprint|fls)/.test(a))) return open
   const script = scriptWord(name, args)
