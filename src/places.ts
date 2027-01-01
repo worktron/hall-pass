@@ -84,15 +84,16 @@ type Node = Record<string, unknown>
 /**
  * The scope of a script that starts in `outer`. `ast` is the script's shfmt
  * AST, `commands` its commands as extractCommandInfos returned them (in
- * source order), `text` the script itself.
+ * source order), `text` the script itself, and `typed` its commands before
+ * functions.ts put a body at each call, which count as often as `text` says them.
  */
-export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
+export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>, typed: CommandInfo[] = commands): Scope {
   const scope: Scope = {
     places: placesOf(outer.places, ast, commands),
     perhaps: foldersReached(outer.places ?? outer.perhaps, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
-    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
+    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, typed, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
     madeLinks: outer.madeLinks,
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),

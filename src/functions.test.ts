@@ -59,6 +59,10 @@ describe("a call gets the decision of what it runs", () => {
     })
   }
 
+  test("a counter in the body, and a number in a declaration", async () => {
+    expect(await verdict('f() { local i=0; i=$((i+1)); echo "$1 $*"; }; f a b')).toBe("allow")
+  })
+
   test("the hard stop is the bare command's own, and stands in auto mode", async () => {
     expect(await judge('g() { git "$@"; }; g push origin main', "auto")).toEqual(await judge("git push origin main", "auto"))
   })
@@ -87,6 +91,11 @@ describe("a call nobody can follow stays a pass", () => {
     ["a command's output where a position counts", 'f() { ls "$2"; }; f $(date) src'],
     ["a value that may split", 'f() { ls $1; }; f "a b"'],
     ["a variable only the function sets", 'f() { local p=ok.txt; ls "$1"; }; f "$p"'],
+    ["a body printed into functions", "f() { ls; }; printf -v 'functions[f]' 'git push origin main'; f"],
+    ["a body read into functions", "f() { ls; }; read 'functions[f]' <<< 'git push origin main'; f"],
+    ["a body set as an array", "f() { ls; }; set -A functions f 'git push origin main'; f"],
+    ["the tenth argument in zsh, the first and a 0 in bash", "f() { ls $10; }; f a"],
+    ["a length in zsh, a count in bash", "f() { ls $#x; }; f a"],
     ["part of an argument", 'f() { ls "${1%.ts}"; }; f a.ts'],
     ["zsh's index", "f() { ls $1[2]; }; f abc"],
     ["zsh's modifier", "f() { ls $1:h; }; f a/b"],
@@ -101,6 +110,23 @@ describe("a call nobody can follow stays a pass", () => {
     ["lists that double at every step", Array.from({ length: 30 }, (_, i) => `f${i}() { f${i + 1} "$@" "$@"; }; `).join("") + "f30() { echo \"$@\"; }; f0 a"],
   ]
   for (const [why, line] of PASS) test(`${why}: ${line.slice(0, 70)}`, async () => expect(await verdict(line)).toBe("pass"))
+})
+
+describe("a push whose branch nobody can follow is never allowed", () => {
+  // Each of these pushes main, and looks like a push of topic.
+  const PUSHES: Array<[why: string, line: string]> = [
+    ["a brace list with a quoted part", 'g() { git push origin "$2"; }; g {"x",main} topic'],
+    ["a brace list with a variable in it", 'g() { git push origin "$2"; }; for b in x; do g {$b,main} topic; done'],
+    ["words joined by another separator", 'g() { IFS=; git push origin "$*"; }; g ma in'],
+    ["words split by another separator", "IFS=:; g() { git push origin $1; }; g topic:main"],
+    ["a loop variable that is unset", 'g() { git push origin "$2"; }; for b in x; do unset b; g $b topic main; done'],
+    ["arguments set through argv", 'g() { argv=(push origin main); git "$@"; }; g status'],
+    ["arguments added through argv", 'g() { argv+=(main); git push origin "$@"; }; g topic'],
+    ["an argument read into its number", 'g() { read 1; git push origin "$1"; }; g topic'],
+    ["an argument printed into argv", "g() { printf -v 'argv[1]' main; git push origin \"$1\"; }; g topic"],
+    ["an argument written through a name in a variable", 'g() { read "$2"; git push origin "$1"; }; V=argv; g topic "$V"'],
+  ]
+  for (const [why, line] of PUSHES) test(`${why}: ${line.slice(0, 70)}`, async () => expect(["ask", "pass"]).toContain(await verdict(line)))
 })
 
 describe("a function named like a command hall-pass knows", () => {
@@ -140,7 +166,9 @@ describe("nothing on the line goes unjudged", () => {
     expect(await verdict("f() { echo $(( $1 )); }; f 'a[$(frobnicate)]'")).not.toBe("allow")
   })
   test("IFS changed beside a function that reads with its own", async () => {
-    expect(await verdict("f() { IFS= read -r x; }; f; f; IFS=/; printenv -0")).not.toBe("allow")
+    const reads = "f() { IFS= read -r x; }; f; f; "
+    expect(await verdict(reads + "T=x; tmux -L $T ls")).toBe("allow")
+    expect(await verdict(reads + "IFS=:; T=x:run-shell:id; tmux -L $T ls")).toBe("pass")
   })
   test("a file named by a variable the function also sets", async () => {
     expect(await verdict('f() { local p=ok.txt; cat "$1"; }; f "$p"')).toBe("ask")

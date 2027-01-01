@@ -322,7 +322,7 @@ export async function decide(
   }
 
   // Pipe target inspection — genuine `curl | bash`, NOT `&&`/`||` chains.
-  const scope = scopeOf(root, ast, commandInfos, command, landingEvals)
+  const scope = scopeOf(root, ast, commandInfos, command, landingEvals, ast === typed ? commandInfos : extractCommandInfos(typed))
   for (const target of extractPipeTargets(ast, known)) {
     const { name } = target
     if (PIPE_SHELLS.has(name) && !ignoresPipedInput(target, scope)) {

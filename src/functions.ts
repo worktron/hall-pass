@@ -22,8 +22,8 @@
  * than MAX_CALLS.
  */
 
-import { unquote } from "./parser.ts"
-import { isPlainRead, literalText, literalVariables, resolveRead, type LiteralVars } from "./vars.ts"
+import { extractWordValue, unquote } from "./parser.ts"
+import { expandsToMore, isPlainRead, literalText, literalVariables, resolveRead, scanWriters, type LiteralVars } from "./vars.ts"
 import { possibleValues, type PossibleValues } from "./values.ts"
 import { homedir } from "os"
 
@@ -41,7 +41,7 @@ export interface ExpandedLine {
   ast: unknown
   /** Every function the line defines. */
   names: ReadonlySet<string>
-  /** A call was replaced, and the line may change what its name means before it runs (`unset -f f`). */
+  /** A call was replaced, and the line may change what its name runs, or its arguments, in a way the rewriting does not see (`unset -f f`, `argv=(x)`). */
   unsure: boolean
 }
 
@@ -79,7 +79,7 @@ export function expandFunctions(ast: unknown): ExpandedLine {
     if (once && /^[\w.:-]+$/.test(name) && !NOT_BY_NAME.test(name) && !nodesIn(decl.Body).some((n) => n.Type === "FuncDecl")) functions.set(name, decl)
   }
 
-  const expander = new Expander(functions, literalVariables(ast), possibleValues(ast))
+  const expander = new Expander(functions, literalVariables(ast), possibleValues(ast), ast)
   const isDefinition = (stmt: Node) => (stmt.Cmd as Node | undefined)?.Type === "FuncDecl"
   const onLine: Call = { args: null, inside: [], at: 0, loops: new Set(), set: new Set(possibleValues(stmts.filter((stmt) => !isDefinition(stmt))).keys()) }
   const rewritten = (stmts as Node[]).map((stmt) => (isDefinition(stmt) ? stmt : expander.rewrite(stmt, onLine) as Node))
@@ -91,11 +91,8 @@ export function expandFunctions(ast: unknown): ExpandedLine {
   const unread = rewritten.filter((stmt) => isDefinition(stmt) && !expanded.has(nameOf(stmt.Cmd as Node)))
   const calledStill = new Set([...line, ...nodesIn(unread)].filter((n) => n.Type === "CallExpr" && !n.Expanded).map(calledName))
   const gone = (name: string) => expanded.has(name) && !calledStill.has(name)
-  return {
-    ast: { ...(ast as Node), Stmts: rewritten.filter((stmt) => !isDefinition(stmt) || !gone(nameOf(stmt.Cmd as Node))) },
-    names,
-    unsure: expanded.size > 0 && line.some((n) => mayRedefine(n, names)),
-  }
+  const result = { ...(ast as Node), Stmts: rewritten.filter((stmt) => !isDefinition(stmt) || !gone(nameOf(stmt.Cmd as Node))) }
+  return { ast: result, names, unsure: expanded.size > 0 && (line.some((n) => mayRedefine(n, names)) || writesShellTables(result)) }
 }
 
 /** The names of the functions a script defines. */
@@ -106,12 +103,20 @@ class Expander {
   private nodes = 0
   /** The variables each function sets. */
   private sets: ReadonlyMap<string, ReadonlySet<string>>
+  /** The line may change where the shell splits an unquoted value, and what joins `"$*"`. */
+  private separatorMoves: boolean
+  /** Text of the words that name a variable some builtin writes, or unsets. */
+  private written: string[]
 
   constructor(
     private functions: ReadonlyMap<string, Node>,
     private known: LiteralVars,
     private values: PossibleValues,
+    line: unknown,
   ) {
+    const nodes = nodesIn(line)
+    this.separatorMoves = nodes.some((n) => nameOf(n) === "IFS" || (Array.isArray(n.Parts) && extractWordValue(n)?.includes("IFS")) || writtenNames(n).includes(null))
+    this.written = scanWriters(line).writerText
     this.sets = new Map([...functions].map(([name, decl]) => [name, new Set(possibleValues(decl.Body).keys())]))
   }
 
@@ -213,7 +218,7 @@ class Expander {
     if (quoted) return args
     return args.flatMap((arg) => {
       if (!this.isOneWord(arg, call)) return [arg]
-      const Parts = unquoted(valueOf(arg))
+      const Parts = this.unquoted(valueOf(arg))
       return Parts.length > 0 ? [{ ...arg, Parts }] : []
     })
   }
@@ -237,9 +242,9 @@ class Expander {
       if (part.Type !== "ParamExp" || !call.args || !/^(?:\d+|[@*#]|argv|ARGC)$/.test(paramName(part))) return [this.rewrite(part, call, splits) as Node]
       // What goes in counts too: `f1 "$1$1"` hands on twice what it got.
       const filled = (parts: Node[]) => { this.copies(nodesIn(parts).length); return parts }
-      // zsh reads `$1[2]` and `$1:h` as a part of the value.
+      // zsh reads `$1[2]` and `$1:h` as a part of the value, `$10` as the tenth and `$#x` as the length of x.
       const next = parts[i + 1]
-      if (part.Short && next?.Type === "Lit" && /^(?:\[|:[A-Za-z&])/.test(String(next.Value))) unclear()
+      if (part.Short && next?.Type === "Lit" && (paramName(part) === "#" ? /^[\w@*]/ : /^(?:\[|\d|:[A-Za-z&])/).test(String(next.Value))) unclear()
       return filled(this.argument(part, call, quoted, splits))
     })
   }
@@ -248,7 +253,7 @@ class Expander {
   private argument(read: Node, call: Call, quoted: boolean, splits: boolean): Node[] {
     const args = call.args!
     const name = paramName(read)
-    const placed = (parts: Node[]) => (quoted || !splits ? parts : unquoted(parts))
+    const placed = (parts: Node[]) => (quoted || !splits ? parts : this.unquoted(parts))
     const certain = (words: Node[]) => { if (!words.every((word) => this.isOneWord(word, call))) unclear() }
 
     if (name === "#") {
@@ -260,6 +265,7 @@ class Expander {
       if (splits && (name === "@" || !quoted)) unclear()
       const all = this.slice(read, call)
       certain(all)
+      if (all.length > 1 && this.separatorMoves) unclear()
       return all.flatMap((word, i) => (i > 0 ? [text(" "), ...valueOf(word)] : valueOf(word)))
     }
     if (!/^[1-9]\d*$/.test(name)) unclear()
@@ -286,16 +292,22 @@ class Expander {
     return has ? placed(value) : op[2] === "-" ? other() : []
   }
 
+  /** The same parts where the value stands without quotes. Text with a space is one word in zsh and several in bash. */
+  private unquoted(parts: Node[]): Node[] {
+    return parts.filter((p) => p.Type !== "SglQuoted" || p.Value !== "").map((p) => {
+      if (p.Type !== "SglQuoted") return p
+      if (this.separatorMoves || /\s/.test(String(p.Value))) unclear()
+      return { Type: "Lit", Value: String(p.Value).replaceAll("\\", "\\\\") }
+    })
+  }
+
   /** Whether the shell surely makes exactly one argument of this word, so the ones after it keep their numbers. */
   private isOneWord(word: Node, call: Call): boolean {
-    return list(word.Parts).every((part, i) => {
+    const bare = list(word.Parts).map((p) => (p.Type === "Lit" ? String(p.Value ?? "").replace(/\\[\s\S]/g, "_") : "_")).join("")
+    if (/^=|^~[^/]|[*?[]|\{[^]*(?:,|\.\.)[^]*\}/.test(bare)) return false
+    return list(word.Parts).every((part) => {
       switch (part.Type) {
-        case "Lit": {
-          const bare = String(part.Value ?? "").replace(/\\[\s\S]/g, "_")
-          if (i === 0 && (bare.startsWith("=") || /^~[^/]/.test(bare))) return false
-          return !/[*?[]|\{.*(?:,|\.\.).*\}/.test(bare)
-        }
-        case "SglQuoted": case "ArithmExp": case "ProcSubst":
+        case "Lit": case "SglQuoted": case "ArithmExp": case "ProcSubst":
           return true
         case "DblQuoted":
           return !nodesIn(part.Parts).some((n) => n.Type === "ParamExp" && (paramName(n) === "@" || n.Index !== undefined || n.Names !== undefined))
@@ -304,7 +316,7 @@ class Expander {
           if (resolveRead(part, this.known) !== null) return true
           const name = paramName(part)
           const values = this.values.get(name)
-          return call.loops.has(name) && values !== undefined && values.every((v) => v !== "" && !/[\s*?[{$`~=]/.test(v))
+          return call.loops.has(name) && values !== undefined && !this.separatorMoves && !this.written.some((text) => text.includes(name)) && values.every((v) => v !== "" && !/[\s*?[{$`~=]/.test(v))
         }
         default:
           return false
@@ -321,15 +333,6 @@ function valueOf(word: Node): Node[] {
     if (part.Type !== "Lit") return [part]
     const raw = String(part.Value ?? "")
     return [text(i === 0 && /^~(?:\/|$)/.test(raw) ? homedir() + unquote({ ...part, Value: raw.slice(1) }) : unquote(part))]
-  })
-}
-
-/** The same parts where the value stands without quotes. Text with a space is one word in zsh and several in bash. */
-function unquoted(parts: Node[]): Node[] {
-  return parts.filter((p) => p.Type !== "SglQuoted" || p.Value !== "").map((p) => {
-    if (p.Type !== "SglQuoted") return p
-    if (/\s/.test(String(p.Value))) unclear()
-    return { Type: "Lit", Value: String(p.Value).replaceAll("\\", "\\\\") }
   })
 }
 
@@ -354,9 +357,43 @@ function movesArguments(words: Node[]): boolean {
   return name === "shift" || name === "getopts" || (name === "set" && rest.some((word) => word === null || !/^[-+][A-Za-z]+$|^(?:pipefail|errexit|nounset|xtrace)$/.test(word)))
 }
 
+/** zsh keeps a call's arguments in `argv`, `1`, `2`…, and its functions and aliases in tables: writing one changes what the call runs. */
+const SHELL_TABLE = /\b(?:argv|(?:dis_)?functions|(?:dis_)?[gs]?aliases|BASH_ALIASES)\b|^\d+(?:\+?=|\[|$)/
+
+/** Whether a line may write one of those, by name or through a name nobody can read. */
+function writesShellTables(ast: unknown): boolean {
+  const { assigns, doubted } = scanWriters(ast)
+  return [...assigns.keys(), ...doubted, ...nodesIn(ast).flatMap(writtenNames)].some((name) => name === null || SHELL_TABLE.test(name))
+}
+
+/** The words that name what a builtin writes (`read X`, `printf -v X`, `export "X=1"`), as text; null for one the shell still fills in. */
+function writtenNames(n: Node): Array<string | null> {
+  const textOf = (word: Node) => (expandsToMore(word) ? null : literalText(word))
+  if (n.Type === "DeclClause") {
+    const unnamed = list(n.Args).filter((a) => a.Name === undefined && a.Value).map((a) => textOf(a.Value as Node))
+    // `declare -n a=argv` names it in the value.
+    const pointed = unnamed.some((word) => /^-\w*n/.test(word ?? "")) ? list(n.Args).filter((a) => a.Name && a.Value).map((a) => textOf(a.Value as Node)) : []
+    return [...unnamed, ...pointed]
+  }
+  if (n.Type !== "CallExpr") return []
+  const words = list(n.Args)
+  const [name] = pastPrefix(words)
+  // `set -A name …` fills an array in zsh.
+  if (name === "set") return words.some((word) => /^[-+]\w*A/.test(literalText(word) ?? "")) ? [null] : []
+  if (name === "printf") {
+    return words.flatMap((word, i) => {
+      const text = literalText(word)
+      if (text === "-v") return words[i + 1] ? [textOf(words[i + 1]!)] : []
+      if (text?.startsWith("-v")) return [text.slice(2)]
+      // `printf "$X" …`, where X may be -v, is a format nearly always; `-$X` is an option.
+      return i === 1 && text === null && extractWordValue(word)?.startsWith("-") ? [null] : []
+    })
+  }
+  return /^(?:read|mapfile|readarray|getopts|unset|export|declare|typeset|local|readonly)$/.test(name ?? "") ? words.slice(words.findIndex((word) => literalText(word) === name) + 1).map(textOf) : []
+}
+
 /** A command that may change which function a name runs. */
 function mayRedefine(n: Node, names: ReadonlySet<string>): boolean {
-  if (n.Type === undefined && n.Name !== undefined) return /^(?:dis_)?(?:functions|aliases)$/.test(nameOf(n))
   if (n.Type !== "CallExpr") return false
   const [name, ...rest] = pastPrefix(list(n.Args))
   return name === "eval" || (name === "unset" && rest.some((word) => word === null || /^-\w*f/.test(word) || names.has(word)))
