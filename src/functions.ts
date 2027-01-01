@@ -17,9 +17,9 @@
  * one: a function that calls itself, is defined twice or anywhere but as a
  * statement of the line itself, a call above the definition, with variables
  * in front of it, fed a file or a heredoc, or in a loop a pipe feeds, words
- * whose number nobody can tell (`f $x *.ts` for a body that reads `$2`), a word that reads a variable
- * only some function sets, a value the shell may split, `${1%.ts}`, a `shift`
- * in a loop, or more calls than MAX_CALLS.
+ * whose number nobody can tell (`f $x *.ts` for a body that reads `$2`), a
+ * word that reads a variable only some function sets, a value the shell may
+ * split, `${1%.ts}`, a `shift` in a loop, or more calls than MAX_CALLS.
  */
 
 import { BINARY, extractWordValue, REDIR, unquote } from "./parser.ts"
@@ -130,6 +130,7 @@ class Expander {
     if (call.args) this.copies(1)
     const n = node as Node
     if (feeds(n) && !call.fed) return this.rewrite(n, { ...call, fed: true }, splits)
+    if (pipesIntoLoop(n)) return { ...n, X: this.rewrite(n.X, call), Y: this.rewrite(n.Y, { ...call, fed: true }) }
     if (n.Type === "FuncDecl") return n
     if (n.Type === "CallExpr") return this.call(n, call)
     if (Array.isArray(n.Parts)) return { ...n, Parts: this.parts(n.Parts as Node[], call, n.Type === "DblQuoted", splits) }
@@ -373,11 +374,11 @@ function isOneInQuotes(parts: Node[]): boolean {
 }
 
 const OUTPUT: ReadonlySet<unknown> = new Set([REDIR.out, REDIR.append, REDIR.dupOut, REDIR.clobber, REDIR.allOut, REDIR.allAppend])
-/** Whether a statement gets something to read that its first command may leave to a later one: by a redirect, or as a loop or a branch behind a pipe. */
-function feeds(n: Node): boolean {
-  if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) return !/^(?:CallExpr|Block|Subshell)$/.test(String(((n.Y as Node).Cmd as Node | undefined)?.Type))
-  return list(n.Redirs).some((redirect) => !OUTPUT.has(redirect.Op))
-}
+/** Whether a redirect of this statement gives it something to read. */
+const feeds = (stmt: Node): boolean => list(stmt.Redirs).some((redirect) => !OUTPUT.has(redirect.Op))
+/** `… | while …`: the parser says the loop's first command reads the pipe, and a later one may. */
+const pipesIntoLoop = (n: Node): boolean =>
+  n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll) && !/^(?:CallExpr|Block|Subshell)$/.test(String(((n.Y as Node).Cmd as Node | undefined)?.Type))
 
 /** A word as the body gets it: the commands inside it have run. */
 function alreadyRun<T>(node: T): T {
