@@ -6,7 +6,7 @@
  * home, project and temp folder of its own (judge-lines.ts).
  */
 import { describe, test, expect, afterAll } from "bun:test"
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join, resolve } from "path"
 import { DEFAULT_CONFIG, withRunningCopy } from "./config.ts"
@@ -1573,7 +1573,72 @@ describe("a throwaway folder holds no real .env and no repository whose hooks ma
     `echo x > ${app}/.g\\\nit; git -C ${app} config core.hooksPath /dev/null`,
     `echo x > ${app}/{.,}git; git -C ${app} config core.hooksPath /dev/null`,
     `echo x > ${app}/$'\\x2egit'; git -C ${app} config core.hooksPath /dev/null`,
+    `git -C ${app} config core.worktree ${real}; git -C ${app} -c ${OFF} commit -m x`,
+    `git -C ${pad}/linked/../app -c ${OFF} commit -m x`,
   ], "stopped")
+
+  // Its settings say its files are the real project's.
+  const pointed = join(pad, "pointed")
+  repository(pointed, NETWORK)
+  appendFileSync(join(pointed, ".git", "config"), `[core]\n\tworktree = ${real}\n`)
+  mkdirSync(join(app, "sub"))
+  symlinkSync(app, join(project, "to-app"))
+  const DISCARDS = ["checkout .", "checkout -q -- .", "checkout HEAD -- .", "restore .", "restore --staged --worktree .", "reset --hard", "reset -q --hard HEAD~1"]
+  expectEach("every change is discarded in a repository that lives there whole", [
+    ...DISCARDS.flatMap((d) => [`git -C ${app} ${d}`, `git -C '${app}/' ${d}`, `cd ${app} && git ${d}`]),
+    `git -C ${app} checkout -q . && git -C ${app} status --short`,
+    `cd ${pad}; git -C ${app} checkout .`,
+  ], "allowed")
+  expectEach("every change is discarded where the session itself stands in one", DISCARDS.map((d) => `git ${d}`), "allowed", app)
+  expectEach("a discard anywhere else, or where hall-pass cannot tell, is still reviewed", [
+    ...DISCARDS.flatMap((d) => [
+      `git ${d}`,
+      `git -C ${real} ${d}`,
+      `cd ${real} && git ${d}`,
+      `git -C ${worktree} ${d}`,
+      `git -C ${pad}/linked ${d}`,
+      `cd ${pad}/linked && git ${d}`,
+      `git -C ${pointed} ${d}`,
+      `git -C ${pad}/none ${d}`,
+      `git -C ${pad} ${d}`,
+      `cd ${app}; git ${d}`,
+      `cd ${app} && cd ../real && git ${d}`,
+      `cd ${app} && cd $X && git ${d}`,
+      `git -C $X ${d}`,
+      `git -C ${pad}/linked/../app ${d}`,
+      `git -C ${app} switch x && git -C ${app}/sub ${d}`,
+    ]),
+    `git --work-tree=${real} --git-dir=${app}/.git checkout .`,
+    `git -C ${app} --work-tree=${real} checkout .`,
+    `git -C ${app} -c core.worktree=${real} checkout .`,
+    `git -C ${app} config core.worktree ${real}; git -C ${app} checkout .`,
+    `GIT_WORK_TREE=${real} git -C ${app} checkout .`,
+    `export GIT_WORK_TREE=${real}; git -C ${app} checkout .`,
+    `rm -rf ${app} && ln -s ${real} ${app} && git -C ${app} checkout .`,
+    `rm -rf ${app} && git -C ${real} worktree add ${app} && git -C ${app} reset --hard`,
+    `for i in 1 2; do git -C ${app} checkout .; rm -rf ${app}; ln -s ${real} ${app}; done`,
+    `bun ${pad}/swap.ts && git -C ${app} checkout .`,
+    `rm -f ${project}/to-app && mkdir ${project}/to-app && git -C ${project}/to-app checkout .`,
+    `git -C ${app} config foo.worktree ${real}; git -C ${app} config --rename-section foo core; git -C ${app} checkout .`,
+    `git -C ${app} config rename-section foo core; git -C ${app} checkout .`,
+  ], "reviewed")
+  expectEach("the forms that do more than discard, and git clean, are still reviewed there", [
+    `git -C ${app} reset`, `git -C ${app} reset --soft HEAD~1`, `git -C ${app} checkout -B dev .`, `git -C ${app} checkout -f .`, `git -C ${app} branch -D x`,
+    `git -C ${app} clean -fdq`, `git -C ${app} checkout . && git -C ${app} clean -fdq`, `git -C ${app} reset --hard && frobnicate`,
+  ], "reviewed")
+  expectEach("a push from one is still judged by its remote", [`git -C ${app} reset --hard && git -C ${app} push origin main`], "stopped")
+
+  const mine = join(home, ".ssh", "id_x")
+  expectEach("git merge-file that prints, and one that writes a project file", [
+    "git merge-file -p a b c", "git merge-file --stdout a b c", "git merge-file a b c -p", "git merge-file -qp a b c", "git merge-file -q -L one -L two -L three -p a b c",
+    "git merge-file -p --diff3 --marker-size=9 a b c > out.txt; echo code=$?", "git merge-file -p .env b c", "git merge-file a b c", "git merge-file --ours a .env c",
+  ], "allowed")
+  expectEach("git merge-file writes its first file, however it is spelled", [
+    "git merge-file .env b c", "git merge-file -- .env b c", "git merge-file -L -p .env b c", "git merge-file -L -p -- .env b c", "git merge-file -Lp .env b c", "git merge-file -L -e .env b c", "git merge-file -L --message .env b c", 'git merge-file "./my dir/../.env" b c', "git merge-file -- -1/../.env b c", `F=${project}/.env; git merge-file $F b c`, "F=.env; git merge-file $F b c",
+  ], "stopped")
+  expectEach("git merge-file reads the others, and every file it prints", [`git merge-file -p ${mine} b c`, `git merge-file -p a ${mine} c`, `git merge-file a b ${mine}`, `git merge-file -p -L -e ${mine} b c`, `git merge-file -p -L -m -- a ${mine} c`], "stopped")
+  expectEach("git merge-file hall-pass cannot place is still reviewed", [`git -C ${app} merge-file -p a b c`, "git merge-file -p --no-stdout .env b c", "git merge-file --diff-algo histogram .env b c", "git merge-file -qL -L .env b c", `git merge-file -pqL -L ${mine} b c`,
+    "git merge-file --end-of-options -1/../.env b c", "F='.env b c'; git merge-file $F", "F='x .env'; git merge-file -L $F b c", "git merge-file {-q,.env} b c", "git merge-file -L '{x,-p}' .env b c", "git merge-file *", "git merge-file .e*(N) b c", "git merge-file .e?(n)v b c", "git merge-file $(cat x) b c", "git merge-file -p $(cat x) b c"], "reviewed")
 })
 
 test("an edit through a link is an edit of the file it leads to", async () => {

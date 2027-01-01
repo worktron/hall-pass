@@ -401,7 +401,7 @@ export const INSPECTORS: Record<string, Inspector> = {
     const elsewhere = ctx.gitMoved === true || cmdInfo.assigns.some((a) => NAMES_REPOSITORY.test(a.name))
     const places = elsewhere ? [undefined] : ctx.scope.places ?? [undefined]
     const results = places.map((cwd): EvalResult => {
-      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier, allWorked: ctx.allWorked, stays: ctx.scope.repositoriesStay }, ctx.strictPlaceholders)
+      const decision = checkGitCommand(cmdInfo.args, ctx.protectedBranches, ctx.safeSubcommands, { cwd, earlier: ctx.earlier, allWorked: ctx.allWorked, stays: ctx.scope.repositoriesStay, grouped: ctx.scope.groupedPatterns }, ctx.strictPlaceholders)
       if (decision.safe) return allow("git: safe")
       return { decision: "prompt", reason: decision.reason, message: decision.message, hard: decision.hard, unreadable: decision.unreadable }
     })

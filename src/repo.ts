@@ -182,10 +182,12 @@ export function isTopOfSameRepository(dir: string, home: string): boolean {
 /**
  * True when `dir` is in a repository that lives in a throwaway folder whole:
  * its files, and the git directory its commits and settings go to. A worktree
- * under /tmp of a repository elsewhere is not one.
+ * under /tmp of a repository elsewhere is not one. `atTop` also asks that
+ * `dir` be its top folder: git itself can turn a folder further in into a link.
  */
-export function isThrowawayRepository(dir: string): boolean {
+export function isThrowawayRepository(dir: string, atTop = false): boolean {
   const top = gitTopLevel(dir)
+  if (atTop && top && canonical(top) !== canonical(dir)) return false
   const common = top && gitCommonDir(dir)
   return !!top && !!common && isInsideScratchDir(top) && isInsideScratchDir(common)
 }

@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test"
 import { checkGitCommand } from "./git.ts"
+import { readMergeFile } from "./paths.ts"
 
 describe("checkGitCommand", () => {
   describe("read-only commands — should be safe", () => {
@@ -109,6 +110,14 @@ describe("checkGitCommand", () => {
     for (const cmd of dangerous) {
       test(cmd, () => expect(checkGitCommand(cmd).safe).toBe(false))
     }
+  })
+
+  test("git merge-file is known: the path check says which files it may write", () => {
+    expect(checkGitCommand("git merge-file -p a b c").safe).toBe(true)
+    expect(checkGitCommand("git -C /some/path merge-file -p a b c").safe).toBe(false)
+    expect(readMergeFile(["git", "merge-file", "-p", "a", "b", "c"])).toEqual({ files: [3, 4, 5], writes: [] })
+    expect(readMergeFile(["git", "merge-file", "a", "b", "c"])).toEqual({ files: [2, 3, 4], writes: [2] })
+    expect(readMergeFile(["git", "merge-file", "-p", "--no-stdout", "a", "b", "c"])).toBeNull()
   })
 
   describe("force push to feature branches — should be safe", () => {

@@ -85,15 +85,6 @@ Do not touch: metamax's repository; how hall-pass is installed and switched; the
 Needs: nothing.
 Touches: src/paths.ts, src/decide.ts, their tests, README.md.
 
-## git-in-throwaway-copies · Discarding changes in a throwaway copy, and a merge that only prints, are allowed
-Written by: hall-pass/hall-pass-weekly-checkin
-
-Goal: fewer passes to the auto-mode classifier. In the week of 21 to 28 Dec, `git checkout .` (with `-q`, `--`) was passed on 3,965 times (1 the week before) and `git reset --hard` 342 times. In 3,957 and 232 of them every folder the line names with cd or -C is a throwaway one (the OS temp folder, /tmp, a session's `scratchpad`), where agents reset a copy between test runs; the checkouts came from 19 sessions, about half of them from one. Allow `git checkout .`, `git restore .` and `git reset --hard` when the repository is certainly inside a throwaway folder, by the rule `rm` already follows there (src/repo.ts `isInsideScratchDir`). Also, `git merge-file` was passed on 580 times as an unknown subcommand (11 sessions, 527 from one), 578 of them with `-p`, which prints the merge and writes nothing: allow it with `-p` or `--stdout`, and judge it without them as a write to its first file.
-Done when: tests show the three discards allowed in a scratchpad repository, reached by `cd` and by `-C`, and unchanged in a real checkout and where the folder cannot be told; `git merge-file -p a b c` is allowed and `git merge-file a b c` is not treated as a read; a replay of the 21 to 28 Dec audit files says how many passes change.
-Do not touch: `git clean`, pushes, branch deletion.
-Needs: nothing.
-Touches: src/git.ts, src/git.test.ts, README.md.
-
 ## simulator-image-sound-commands · The safe forms of simctl, devicectl, app-kit web drive, cwebp, afconvert, afinfo and setopt are recognized
 Written by: hall-pass/hall-pass-weekly-checkin
 

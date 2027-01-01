@@ -7,11 +7,12 @@
  *
  * Returns a GitDecision — safe: true or safe: false with reason + human message.
  *
- * Two rules look past the command line at the repository it runs in (see
+ * Three rules look past the command line at the repository it runs in (see
  * repo.ts): setting `core.hooksPath` is allowed when the value is the repo's
  * own hook directory, or /dev/null in a repository that is a throwaway whole,
  * and a push to a protected branch name is allowed when
- * the remote is a local path. Both need to know where the command runs: the hook's cwd,
+ * the remote is a local path. A third, discarding every change, is allowed in
+ * a repository that is a throwaway whole. All need to know where the command runs: the hook's cwd,
  * adjusted by any `-C`. Without that (no cwd, a `$VAR` in `-C`) the
  * conservative rule stands.
  */
@@ -19,7 +20,7 @@
 import { resolve, isAbsolute, posix } from "path"
 import { existsSync, statSync } from "fs"
 import { isHarmlessProgram } from "./injection.ts"
-import { braces } from "./paths.ts"
+import { braces, readMergeFile } from "./paths.ts"
 import { gitQuery, gitTopLevel, gitRemoteUrl, isLocalRemoteUrl, isThrowawayRepository, readWorktreeSetup } from "./repo.ts"
 
 export type GitDecision =
@@ -36,6 +37,8 @@ export interface GitRepo {
   allWorked?: boolean
   /** The repository found there now is the one the command will meet (Scope.repositoriesStay). */
   stays?: boolean
+  /** A word may name other files than it seems to (Scope.groupedPatterns). */
+  grouped?: boolean
 }
 
 /**
@@ -45,6 +48,8 @@ export interface GitRepo {
  */
 interface RepoLocation {
   dir?: string
+  /** A `-C` holds a `..`, which git takes from where a link leads and `dir` from where the link sits. */
+  climbs?: boolean
 }
 
 /** Variables that say which repository git works in, whatever folder it stands in. */
@@ -165,6 +170,7 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
   const remaining = [...args]
   const configs: string[] = []
   let dir: string | undefined = repo?.cwd
+  let climbs = false
 
   // Skip git-level flags before the subcommand
   // These are flags that go between "git" and the subcommand
@@ -175,6 +181,7 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
       const value = remaining.shift() // the directory
       // -C chains relative to the previous one, like git itself. A placeholder
       // ($DIR) means the directory cannot be known.
+      climbs ||= value?.split("/").includes("..") === true
       dir = dir === undefined || value === undefined || value.includes("$") ? undefined : resolve(dir, value)
     } else if (arg === "--namespace" || arg === "--attr-source" || arg === "--super-prefix") {
       remaining.splice(0, 2)
@@ -220,7 +227,7 @@ function parseGitCommand(args: string[], repo?: GitRepo): { subcommand: string; 
     }
   }
 
-  return { subcommand, flags, rest, configs, location: { dir } }
+  return { subcommand, flags, rest, configs, location: { dir, climbs } }
 }
 
 /** Per-subcommand flags that take their value as the next word. */
@@ -260,12 +267,24 @@ function hooksPathAllowed(value: string, location: RepoLocation): { ok: true } |
 }
 
 /**
+ * Whether the command surely works in a repository that is a throwaway whole:
+ * it is one now, and nothing on the line may put another in its place.
+ */
+function inThrowawayRepository(location: RepoLocation, repo?: GitRepo, atTop = false): boolean {
+  return repo?.stays === true && !location.climbs && !!location.dir && isThrowawayRepository(location.dir, atTop)
+}
+
+/**
  * Whether `core.hooksPath=/dev/null`, which runs no hooks at all, is set on a
- * repository that is a throwaway whole. Not for a push, which leaves it, nor
- * on a line that may put another repository in its place.
+ * repository that is a throwaway whole. Not for a push, which leaves it.
  */
 function hooksOffAllowed(value: string, subcommand: string, location: RepoLocation, repo?: GitRepo): boolean {
-  return value === "/dev/null" && subcommand !== "push" && repo?.stays === true && !!location.dir && isThrowawayRepository(location.dir)
+  return value === "/dev/null" && subcommand !== "push" && inThrowawayRepository(location, repo)
+}
+
+/** Whether the command discards every change: `reset --hard`, `checkout .` or `restore .`. */
+function discardsAll(subcommand: string, flags: string[], rest: string[]): boolean {
+  return subcommand === "reset" ? flags.includes("--hard") : (subcommand === "checkout" || subcommand === "restore") && rest.includes(".")
 }
 
 /** Every `core.hooksPath` value that `metamax.json`'s `worktreeSetup` commands set, normalized. */
@@ -369,6 +388,10 @@ function checkKnownSettings(
   }
   const program = programOption(subcommand, flags, rest)
   if (program) return hardUnsafe(`git: ${subcommand} ${program}`, `git ${subcommand} ${program} runs a program it is given`)
+
+  // Agents reset a throwaway copy between test runs. A form that also moves a
+  // branch or forces (`checkout -B x .`) is judged as that, below.
+  if (discardsAll(subcommand, flags, rest) && !forcedForm(subcommand, flags, rest) && inThrowawayRepository(location, repo, true)) return safe
 
   // Always destructive — prompt no matter what
   if (ALWAYS_DESTRUCTIVE.has(subcommand)) {
@@ -509,6 +532,11 @@ function checkKnownSettings(
     if (nowhere && !pushStaysLocal(refspecs[0], flags, location)) return unsafe("git: push from an unknown branch", "git push names no branch, and hall-pass cannot tell which one it stands on")
     return safe
   }
+
+  // git merge-file — prints with -p, else writes its first file. Which files
+  // those may be is the path check's to say (checkEveryWord), as for cp.
+  // One it cannot read for certain is an unknown subcommand.
+  if (subcommand === "merge-file" && !repo?.grouped && readMergeFile(["git", ...args])) return safe
 
   // Known safe subcommands (built-in set, plus any added via config)
   if (SAFE_SUBCOMMANDS.has(subcommand)) return safe
