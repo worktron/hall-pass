@@ -123,3 +123,12 @@ Reproduce: `mkdir /tmp/secret-notes && cd /tmp/secret-notes`, then `decide("Bash
 Note for whoever fixes it: `tar c secrets/` must still stop, so a folder called secret cannot simply be let through. A working folder that is a repository's top, or `.` itself, may be the narrower case. It loosens a protection, so it is the user's to decide.
 Done when: a test shows `rg foo .` allowed at the top of a repository whose folder is named `secret-notes`, and `tar c secrets/` and `cat secrets/key` still ask.
 Touches: src/paths.ts, its tests.
+
+## clean-in-throwaway-copies · git clean in a throwaway copy is allowed
+Written by: hall-pass/git-in-throwaway-copies
+
+Goal: fewer passes to the auto-mode classifier. `git checkout .` in a throwaway copy is allowed since 783b101, but agents often follow it with `git clean -fdq` on the same line, and `clean` is a pass everywhere, so the line still goes to the classifier. In the week of 21 to 28 Dec that was 529 of the lines that discard changes. `rm -rf` of the same files is already allowed there. Allow `git clean` with `-f` when `inThrowawayRepository` (src/git.ts) says yes at the top folder, as the three discards do. Settle first: `-x` also deletes ignored files such as `.env` and `node_modules`, and a `node_modules` that is a link to the real project's must be removed as a link, never followed; prove both on real git before allowing `-x`.
+Done when: tests show `git checkout -q . && git clean -fdq` allowed in a scratchpad repository reached by `cd` and by `-C`, and `git clean` unchanged in a real checkout, a worktree of one and where the folder cannot be told; a replay of one full week says how many passes change.
+Do not touch: `git clean` anywhere else, pushes, branch deletion.
+Needs: nothing.
+Touches: src/git.ts, src/places.ts (its list of git commands that stay in place), src/stated-rules.test.ts, README.md.
