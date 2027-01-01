@@ -2,8 +2,8 @@
  * A function the line defines and calls is judged by what it runs: the body
  * with the call's own words in it, as strictly as the same commands typed out.
  */
-import { describe, expect, test } from "bun:test"
-import { mkdtempSync } from "fs"
+import { afterAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "fs"
 import { tmpdir } from "os"
 import { resolve } from "path"
 import { DEFAULT_CONFIG } from "./config.ts"
@@ -12,6 +12,7 @@ import { MAX_CALLS } from "./functions.ts"
 
 // Not a checkout: whatever branch this repository is on says nothing here.
 const cwd = mkdtempSync(resolve(tmpdir(), "hall-pass-functions-"))
+afterAll(() => rmSync(cwd, { recursive: true, force: true }))
 const judge = (command: string, mode = "default") =>
   decide("Bash", { command }, { config: DEFAULT_CONFIG, shfmtBin: findShfmt(), debug() {}, audit: { log() {}, event() {} }, cwd, mode })
 const verdict = async (command: string) => {
@@ -59,6 +60,9 @@ describe("a call gets the decision of what it runs", () => {
     })
   }
 
+  test("options that change nothing about the words", async () => {
+    expect(await verdict('set -euo pipefail; f() { set +e; ls "$1"; }; f src; set -x')).toBe("allow")
+  })
   test("a counter in the body, and a number in a declaration", async () => {
     expect(await verdict('f() { local i=0; i=$((i+1)); echo "$1 $*"; }; f a b')).toBe("allow")
   })
@@ -119,6 +123,12 @@ describe("a push whose branch nobody can follow is never allowed", () => {
     ["a brace list with a variable in it", 'g() { git push origin "$2"; }; for b in x; do g {$b,main} topic; done'],
     ["words joined by another separator", 'g() { IFS=; git push origin "$*"; }; g ma in'],
     ["words split by another separator", "IFS=:; g() { git push origin $1; }; g topic:main"],
+    ["a shift of the line's own", 'shift() { :; }; g() { shift; git push origin "$1"; }; g main topic'],
+    ["an option that makes two words of {ab}", 'set -o braceccl; g() { git push origin "$3"; }; g {ab} main topic'],
+    ["an option named through a variable", 'set -o $O; g() { git push origin "$1"; }; g topic'],
+    ["an option set in zsh's table", 'options[braceccl]=on; g() { git push origin "$1"; }; g topic'],
+    ["a pattern under extendedglob", 'g() { git push origin "$2"; }; g ^x topic'],
+    ["a branch switched inside the call's words", 'g() { git push origin topic; }; g "$(git switch main)"'],
     ["a loop variable that is unset", 'g() { git push origin "$2"; }; for b in x; do unset b; g $b topic main; done'],
     ["arguments set through argv", 'g() { argv=(push origin main); git "$@"; }; g status'],
     ["arguments added through argv", 'g() { argv+=(main); git push origin "$@"; }; g topic'],

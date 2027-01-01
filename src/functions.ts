@@ -71,7 +71,8 @@ export function expandFunctions(ast: unknown): ExpandedLine {
   if (defined.length === 0 || !Array.isArray(stmts)) return { ast, names, unsure: false }
 
   const functions = new Map<string, Node>()
-  for (const stmt of stmts as Node[]) {
+  // With a `shift` of the line's own, nobody can say what moves the arguments.
+  for (const stmt of names.has("shift") ? [] : stmts as Node[]) {
     const decl = stmt.Cmd as Node | undefined
     if (decl?.Type !== "FuncDecl" || stmt.Negated || stmt.Background || stmt.Coprocess || list(stmt.Redirs).length > 0) continue
     const name = nameOf(decl)
@@ -163,6 +164,9 @@ class Expander {
     try {
       if (call.inside.includes(name) || at < offset(decl.End) || ++this.calls > MAX_CALLS || this.borrows(words, call)) unclear()
       const body = this.body(decl.Body as Node, { args: words.slice(1), inside: [...call.inside, name], at, loops: call.loops, set: new Set([...call.set, ...this.sets.get(name)!]) })
+      // The shell runs what is inside the words before the body, and a branch switch there decides what the body's push is.
+      const inWords = nodesIn(words).filter((n) => n.Type === "CmdSubst" || n.Type === "ProcSubst")
+      if (saysGit(inWords) && saysGit(body)) unclear()
       // The body comes first: what the line sends the call, its first command reads.
       return { Type: "Block", Stmts: [body, { Cmd: { ...filled, Expanded: true } }] }
     } catch (error) {
@@ -304,7 +308,8 @@ class Expander {
   /** Whether the shell surely makes exactly one argument of this word, so the ones after it keep their numbers. */
   private isOneWord(word: Node, call: Call): boolean {
     const bare = list(word.Parts).map((p) => (p.Type === "Lit" ? String(p.Value ?? "").replace(/\\[\s\S]/g, "_") : "_")).join("")
-    if (/^=|^~[^/]|[*?[]|\{[^]*(?:,|\.\.)[^]*\}/.test(bare)) return false
+    // Some of these are patterns or lists only under an option of zsh that the user's own settings may turn on.
+    if (/^=|^~[^/]|[*?[^#]|\{[^]+\}/.test(bare)) return false
     return list(word.Parts).every((part) => {
       switch (part.Type) {
         case "Lit": case "SglQuoted": case "ArithmExp": case "ProcSubst":
@@ -357,8 +362,8 @@ function movesArguments(words: Node[]): boolean {
   return name === "shift" || name === "getopts" || (name === "set" && rest.some((word) => word === null || !/^[-+][A-Za-z]+$|^(?:pipefail|errexit|nounset|xtrace)$/.test(word)))
 }
 
-/** zsh keeps a call's arguments in `argv`, `1`, `2`…, and its functions and aliases in tables: writing one changes what the call runs. */
-const SHELL_TABLE = /\b(?:argv|(?:dis_)?functions|(?:dis_)?[gs]?aliases|BASH_ALIASES)\b|^\d+(?:\+?=|\[|$)/
+/** zsh keeps a call's arguments in `argv`, `1`, `2`…, and its functions, aliases and options in tables: writing one changes what the call runs. */
+const SHELL_TABLE = /\b(?:argv|(?:dis_)?functions|(?:dis_)?[gs]?aliases|BASH_ALIASES|options)\b|^\d+(?:\+?=|\[|$)/
 
 /** Whether a line may write one of those, by name or through a name nobody can read. */
 function writesShellTables(ast: unknown): boolean {
@@ -378,8 +383,8 @@ function writtenNames(n: Node): Array<string | null> {
   if (n.Type !== "CallExpr") return []
   const words = list(n.Args)
   const [name] = pastPrefix(words)
-  // `set -A name …` fills an array in zsh.
-  if (name === "set") return words.some((word) => /^[-+]\w*A/.test(literalText(word) ?? "")) ? [null] : []
+  // `set -A name …` fills an array in zsh, and `set -o braceccl` makes two words of `{ab}`.
+  if (name === "set") return changesReading(words) ? [null] : []
   if (name === "printf") {
     return words.flatMap((word, i) => {
       const text = literalText(word)
@@ -391,6 +396,25 @@ function writtenNames(n: Node): Array<string | null> {
   }
   return /^(?:read|mapfile|readarray|getopts|unset|export|declare|typeset|local|readonly)$/.test(name ?? "") ? words.slice(words.findIndex((word) => literalText(word) === name) + 1).map(textOf) : []
 }
+
+/** Options of `set` that say when a script stops and what it prints, and leave alone how the shell reads it. */
+const PLAIN_OPTIONS = /^[-+][aeuvx]*o?$/
+const PLAIN_OPTION_NAMES = /^(?:pipefail|errexit|nounset|xtrace|verbose|allexport)$/
+
+/** A `set` with any option but those. */
+function changesReading(words: Node[]): boolean {
+  const [, ...rest] = pastPrefix(words)
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i]!
+    if (word === null) return true
+    if (word === "--" || !/^[-+]/.test(word)) return false   // the line's own arguments
+    if (!PLAIN_OPTIONS.test(word) || (word.endsWith("o") && rest[i + 1] !== undefined && !PLAIN_OPTION_NAMES.test(rest[++i] ?? ""))) return true
+  }
+  return false
+}
+
+/** Whether any text under these nodes names git. */
+const saysGit = (tree: unknown): boolean => nodesIn(tree).some((n) => typeof n.Value === "string" && /\bgit\b/.test(n.Value))
 
 /** A command that may change which function a name runs. */
 function mayRedefine(n: Node, names: ReadonlySet<string>): boolean {
