@@ -15,14 +15,14 @@
  *
  * In any doubt the call is left as written, and evaluate.ts has no opinion on
  * one: a function that calls itself, is defined twice or anywhere but as a
- * statement of the line itself, a call above the definition or with variables
- * in front of it, words whose number nobody can tell (`f $x *.ts` for a body
+ * statement of the line itself, a call above the definition with variables
+ * in front of it or fed a file or a heredoc, words whose number nobody can tell (`f $x *.ts` for a body
  * that reads `$2`), a word that reads a variable only some function sets, a
  * value the shell may split, `${1%.ts}`, a `shift` in a loop, or more calls
  * than MAX_CALLS.
  */
 
-import { extractWordValue, unquote } from "./parser.ts"
+import { extractWordValue, REDIR, unquote } from "./parser.ts"
 import { expandsToMore, isPlainRead, literalText, literalVariables, resolveRead, scanWriters, type LiteralVars } from "./vars.ts"
 import { possibleValues, type PossibleValues } from "./values.ts"
 import { homedir } from "os"
@@ -57,6 +57,8 @@ interface Call {
   loops: ReadonlySet<string>
   /** Variables that the line, or a function this is inside of, sets. */
   set: ReadonlySet<string>
+  /** A file or a heredoc feeds it, or a group or loop around it. */
+  fed: boolean
 }
 
 /** A body that cannot be rewritten for certain. */
@@ -82,7 +84,7 @@ export function expandFunctions(ast: unknown): ExpandedLine {
 
   const expander = new Expander(functions, literalVariables(ast), possibleValues(ast), ast)
   const isDefinition = (stmt: Node) => (stmt.Cmd as Node | undefined)?.Type === "FuncDecl"
-  const onLine: Call = { args: null, inside: [], at: 0, loops: new Set(), set: new Set(possibleValues(stmts.filter((stmt) => !isDefinition(stmt))).keys()) }
+  const onLine: Call = { args: null, inside: [], at: 0, loops: new Set(), fed: false, set: new Set(possibleValues(stmts.filter((stmt) => !isDefinition(stmt))).keys()) }
   const rewritten = (stmts as Node[]).map((stmt) => (isDefinition(stmt) ? stmt : expander.rewrite(stmt, onLine) as Node))
 
   // A definition goes once its body stands at every call. One that is still
@@ -127,6 +129,7 @@ class Expander {
     if (!node || typeof node !== "object") return node
     if (call.args) this.copies(1)
     const n = node as Node
+    if (feeds(n) && !call.fed) return this.rewrite(n, { ...call, fed: true }, splits)
     if (n.Type === "FuncDecl") return n
     if (n.Type === "CallExpr") return this.call(n, call)
     if (Array.isArray(n.Parts)) return { ...n, Parts: this.parts(n.Parts as Node[], call, n.Type === "DblQuoted", splits) }
@@ -163,9 +166,11 @@ class Expander {
     const at = call.args ? call.at : offset(n.Pos)
     try {
       if (call.inside.includes(name) || at < offset(decl.End) || ++this.calls > MAX_CALLS || this.borrows(words, call)) unclear()
+      // Which command of the body reads how much of a file or a heredoc, nobody can tell.
+      if (call.fed) unclear()
       // `f <(git switch main)` runs beside the body, at no time anyone can tell.
       if (nodesIn(words).some((word) => word.Type === "ProcSubst")) unclear()
-      const body = this.body(decl.Body as Node, { args: words.slice(1).map(alreadyRun), inside: [...call.inside, name], at, loops: call.loops, set: new Set([...call.set, ...this.sets.get(name)!]) })
+      const body = this.body(decl.Body as Node, { args: words.slice(1).map(alreadyRun), inside: [...call.inside, name], at, loops: call.loops, fed: false, set: new Set([...call.set, ...this.sets.get(name)!]) })
       // The call comes first, as the shell runs what is inside its words before the body: a branch switch there decides what the body pushes.
       return { Type: "Block", Stmts: [{ Cmd: { ...filled, Expanded: true } }, body] }
     } catch (error) {
@@ -183,7 +188,7 @@ class Expander {
   private body(stmt: Node, call: Call): Node {
     const cmd = stmt.Cmd as Node
     if (cmd.Type !== "Block" && cmd.Type !== "Subshell") return this.rewrite(stmt, call) as Node
-    let now = call
+    let now = feeds(stmt) ? { ...call, fed: true } : call
     const stmts: Node[] = []
     for (const inner of list(cmd.Stmts)) {
       const by = shiftedBy(inner)
@@ -367,6 +372,10 @@ function isOneInQuotes(parts: Node[]): boolean {
   })
 }
 
+const OUTPUT: ReadonlySet<unknown> = new Set([REDIR.out, REDIR.append, REDIR.dupOut, REDIR.clobber, REDIR.allOut, REDIR.allAppend])
+/** Whether a redirect of this statement gives it something to read. */
+const feeds = (stmt: Node): boolean => list(stmt.Redirs).some((redirect) => !OUTPUT.has(redirect.Op))
+
 /** A word as the body gets it: the commands inside it have run. */
 function alreadyRun<T>(node: T): T {
   if (Array.isArray(node)) return node.map(alreadyRun) as T
@@ -430,7 +439,6 @@ function writtenNames(n: Node): Array<string | null> {
   const [name] = pastPrefix(words)
   // `set -A name …` fills an array in zsh, and `set -o braceccl` makes two words of `{ab}`.
   if (name === "set") return changesReading(words) ? [null] : []
-  if (/^(?:setopt|unsetopt|emulate)$/.test(name ?? "")) return [null]
   if (name === "printf") {
     return words.flatMap((word, i) => {
       const text = literalText(word)

@@ -68,8 +68,6 @@ export interface CommandInfo {
    * would have to be read (and could change before the command runs).
    */
   stdin?: string
-  /** True when it has an input of its own that nobody can read here (`< file.sql`), so a heredoc of the group around it is not what it gets. */
-  ownInput?: true
   /**
    * True when this command is the right-hand side of a pipe, so its standard
    * input is whatever the left-hand side produced.
@@ -143,16 +141,10 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const stdin = extractHeredocText(n.Redirs as Array<Record<string, unknown>>)
     const inner = extractCommandInfos(n.Cmd, vars, landingEvals)
     // Leftmost command owns the redirect: in `psql <<EOF | head`, the
-    // heredoc feeds psql, not head. A later command of a group gets what the
-    // ones before it left, which nobody can read here.
-    const first = inner.find((c) => !c.expanded)
-    if (first && first.stdin === undefined && !first.ownInput) {
-      if (stdin !== null) first.stdin = stdin
-      else if (n.Redirs.some(isInput)) first.ownInput = true
-    }
-    const readers = isGroup(n.Cmd) ? inner : inner.slice(0, 1)
+    // heredoc feeds psql, not head.
+    if (stdin !== null && inner.length > 0) inner[0]!.stdin = stdin
     // `python3 - <<< "$(curl …)"` and `bash < <(curl …)` are `curl … | …`.
-    if (n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) for (const reader of readers) Object.assign(reader, { stdinFromPipe: true, fetched: true })
+    if (inner.length > 0 && n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) Object.assign(inner[0]!, { stdinFromPipe: true, fetched: true })
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
     for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
@@ -166,7 +158,9 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const left = extractCommandInfos(n.X, vars, landingEvals)
     const right = extractCommandInfos(n.Y, vars, landingEvals)
     // Every command of a group shares the pipe: `| { true; python3 -; }`.
-    const readers = isGroup((n.Y as Record<string, unknown>).Cmd) ? right : right.slice(0, 1)
+    const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
+    // So does the body of a function called first: `| while f; do …`.
+    const readers = group || right[0]?.expanded ? right : right.slice(0, 1)
     const prints = left.filter((c) => !c.expanded)
     const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
     for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
@@ -192,12 +186,6 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
 
   return commands
 }
-
-/** `{ …; }` and `( … )`, whose commands share one standard input. */
-const isGroup = (cmd: unknown): boolean => /^(?:Subshell|Block)$/.test(String((cmd as Record<string, unknown> | undefined)?.Type))
-
-/** Whether a redirect feeds the command's standard input, and not another descriptor. */
-const isInput = (r: Record<string, unknown>): boolean => (READS.has(r.Op) || r.Op === REDIR.dupIn) && (!r.N || (r.N as Record<string, unknown>).Value === "0")
 
 const READS: ReadonlySet<unknown> = new Set([REDIR.in, REDIR.wordHdoc, REDIR.hdoc, REDIR.dashHdoc])
 const WRAPS = /^(?:timeout|nice|nohup|env|command|exec|sudo|time|caffeinate)$/
@@ -260,7 +248,8 @@ function extractHeredocText(redirs: Array<Record<string, unknown>>): string | nu
   // Beside a file, the text is not all the command reads: in
   // `psql <<EOF … EOF < other.sql` bash feeds it the last input, zsh both.
   const FILE_INPUT: unknown[] = [REDIR.in, REDIR.dupIn]
-  if (redirs.some((r) => FILE_INPUT.includes(r.Op) && isInput(r))) return null
+  const readsStdin = (r: Record<string, unknown>) => !r.N || (r.N as Record<string, unknown>).Value === "0"
+  if (redirs.some((r) => FILE_INPUT.includes(r.Op) && readsStdin(r))) return null
   for (const redir of redirs) {
     const op = redir.Op as string | undefined
     // << and <<- carry the body in .Hdoc; <<< puts its string in .Word.
