@@ -163,7 +163,9 @@ class Expander {
     const at = call.args ? call.at : offset(n.Pos)
     try {
       if (call.inside.includes(name) || at < offset(decl.End) || ++this.calls > MAX_CALLS || this.borrows(words, call)) unclear()
-      const body = this.body(decl.Body as Node, { args: words.slice(1), inside: [...call.inside, name], at, loops: call.loops, set: new Set([...call.set, ...this.sets.get(name)!]) })
+      // `f <(git switch main)` runs beside the body, at no time anyone can tell.
+      if (nodesIn(words).some((word) => word.Type === "ProcSubst")) unclear()
+      const body = this.body(decl.Body as Node, { args: words.slice(1).map(alreadyRun), inside: [...call.inside, name], at, loops: call.loops, set: new Set([...call.set, ...this.sets.get(name)!]) })
       // The call comes first, as the shell runs what is inside its words before the body: a branch switch there decides what the body pushes.
       return { Type: "Block", Stmts: [{ Cmd: { ...filled, Expanded: true } }, body] }
     } catch (error) {
@@ -312,7 +314,7 @@ class Expander {
     return parts.length > 0 && parts.every((part, i) => {
       const next = parts[i + 1]
       switch (part.Type) {
-        case "SglQuoted": case "ProcSubst":
+        case "SglQuoted":
           return true
         case "DblQuoted":
           return isOneInQuotes(list(part.Parts))
@@ -363,6 +365,14 @@ function isOneInQuotes(parts: Node[]): boolean {
         return false
     }
   })
+}
+
+/** A word as the body gets it: the commands inside it have run. */
+function alreadyRun<T>(node: T): T {
+  if (Array.isArray(node)) return node.map(alreadyRun) as T
+  if (!node || typeof node !== "object") return node
+  const copy = Object.fromEntries(Object.entries(node).map(([key, value]) => [key, alreadyRun(value)]))
+  return ((node as Node).Type === "CallExpr" ? { ...copy, Repeated: true } : copy) as T
 }
 
 /** A word's value as parts that read the same inside quotes: its text with the quoting gone, its expansions as they are. */

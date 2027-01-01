@@ -415,7 +415,7 @@ export async function decide(
   for (const cmdInfo of commandInfos) {
     ctx.ranInside.length = 0
     const result = evaluateWithValues(cmdInfo, values, ctx, strictCtx)
-    if (!cmdInfo.expanded) {
+    if (!cmdInfo.expanded && !cmdInfo.repeated) {
       const ways = waysToRead(cmdInfo, values, scope)
       // An `eval` may have given the variable another value than the line's own.
       if (writesAny) ways.push(unwrapCommand(cmdInfo, scope).args)
