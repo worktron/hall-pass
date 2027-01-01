@@ -15,11 +15,11 @@
  *
  * In any doubt the call is left as written, and evaluate.ts has no opinion on
  * one: a function that calls itself, is defined twice or anywhere but as a
- * statement of the line itself, a call above the definition with variables
- * in front of it or fed a file or a heredoc, words whose number nobody can tell (`f $x *.ts` for a body
- * that reads `$2`), a word that reads a variable only some function sets, a
- * value the shell may split, `${1%.ts}`, a `shift` in a loop, or more calls
- * than MAX_CALLS.
+ * statement of the line itself, a call above the definition, with variables
+ * in front of it, or fed a file or a heredoc, words whose number nobody can
+ * tell (`f $x *.ts` for a body that reads `$2`), a word that reads a variable
+ * only some function sets, a value the shell may split, `${1%.ts}`, a `shift`
+ * in a loop, or more calls than MAX_CALLS.
  */
 
 import { extractWordValue, REDIR, unquote } from "./parser.ts"
@@ -439,6 +439,8 @@ function writtenNames(n: Node): Array<string | null> {
   const [name] = pastPrefix(words)
   // `set -A name …` fills an array in zsh, and `set -o braceccl` makes two words of `{ab}`.
   if (name === "set") return changesReading(words) ? [null] : []
+  // Your own config may list these as safe.
+  if (/^(?:setopt|unsetopt|emulate)$/.test(name ?? "")) return [null]
   if (name === "printf") {
     return words.flatMap((word, i) => {
       const text = literalText(word)

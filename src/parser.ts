@@ -157,10 +157,10 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
     const left = extractCommandInfos(n.X, vars, landingEvals)
     const right = extractCommandInfos(n.Y, vars, landingEvals)
-    // Every command of a group shares the pipe: `| { true; python3 -; }`.
-    const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
-    // So does the body of a function called first: `| while f; do …`.
-    const readers = group || right[0]?.expanded ? right : right.slice(0, 1)
+    // Every command of a group shares the pipe: `| { true; python3 -; }`. So
+    // does one of a loop or a branch, unless a heredoc of its own feeds it.
+    const type = String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type)
+    const readers = /^(?:Subshell|Block)$/.test(type) ? right : right.filter((c, i) => i === 0 || (/^(?:If|While|For|Case|Time)Clause$/.test(type) && c.stdin === undefined))
     const prints = left.filter((c) => !c.expanded)
     const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
     for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
