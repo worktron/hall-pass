@@ -157,13 +157,13 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) {
     const left = extractCommandInfos(n.X, vars, landingEvals)
     const right = extractCommandInfos(n.Y, vars, landingEvals)
-    // Every command of a group shares the pipe: `| { true; python3 -; }`. So
-    // does one of a loop or a branch, unless a heredoc of its own feeds it.
-    const type = String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type)
-    const readers = /^(?:Subshell|Block)$/.test(type) ? right : right.filter((c, i) => i === 0 || (/^(?:If|While|For|Case|Time)Clause$/.test(type) && c.stdin === undefined))
+    // Every command of a group shares the pipe: `| { true; python3 -; }`.
+    const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
+    const readers = group ? right : right.slice(0, 1)
+    // What a pipe inside the group hands on is not this one's text.
     const prints = left.filter((c) => !c.expanded)
     const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
-    for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
+    for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && !reader.stdinFromPipe && { pipedText })
     return [...left, ...right]
   }
 

@@ -16,13 +16,13 @@
  * In any doubt the call is left as written, and evaluate.ts has no opinion on
  * one: a function that calls itself, is defined twice or anywhere but as a
  * statement of the line itself, a call above the definition, with variables
- * in front of it, or fed a file or a heredoc, words whose number nobody can
- * tell (`f $x *.ts` for a body that reads `$2`), a word that reads a variable
+ * in front of it, fed a file or a heredoc, or in a loop a pipe feeds, words
+ * whose number nobody can tell (`f $x *.ts` for a body that reads `$2`), a word that reads a variable
  * only some function sets, a value the shell may split, `${1%.ts}`, a `shift`
  * in a loop, or more calls than MAX_CALLS.
  */
 
-import { extractWordValue, REDIR, unquote } from "./parser.ts"
+import { BINARY, extractWordValue, REDIR, unquote } from "./parser.ts"
 import { expandsToMore, isPlainRead, literalText, literalVariables, resolveRead, scanWriters, type LiteralVars } from "./vars.ts"
 import { possibleValues, type PossibleValues } from "./values.ts"
 import { homedir } from "os"
@@ -57,7 +57,7 @@ interface Call {
   loops: ReadonlySet<string>
   /** Variables that the line, or a function this is inside of, sets. */
   set: ReadonlySet<string>
-  /** A file or a heredoc feeds it, or a group or loop around it. */
+  /** A file or a heredoc feeds it, or a group or loop around it, or a pipe feeds the loop it is in. */
   fed: boolean
 }
 
@@ -373,8 +373,11 @@ function isOneInQuotes(parts: Node[]): boolean {
 }
 
 const OUTPUT: ReadonlySet<unknown> = new Set([REDIR.out, REDIR.append, REDIR.dupOut, REDIR.clobber, REDIR.allOut, REDIR.allAppend])
-/** Whether a redirect of this statement gives it something to read. */
-const feeds = (stmt: Node): boolean => list(stmt.Redirs).some((redirect) => !OUTPUT.has(redirect.Op))
+/** Whether a statement gets something to read that its first command may leave to a later one: by a redirect, or as a loop or a branch behind a pipe. */
+function feeds(n: Node): boolean {
+  if (n.Type === "BinaryCmd" && (n.Op === BINARY.pipe || n.Op === BINARY.pipeAll)) return !/^(?:CallExpr|Block|Subshell)$/.test(String(((n.Y as Node).Cmd as Node | undefined)?.Type))
+  return list(n.Redirs).some((redirect) => !OUTPUT.has(redirect.Op))
+}
 
 /** A word as the body gets it: the commands inside it have run. */
 function alreadyRun<T>(node: T): T {
