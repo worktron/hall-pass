@@ -216,7 +216,7 @@ export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, 
 const MAKES_NO_LINK = new Set([
   "cd", "chdir", "pushd", "popd", "pwd", "mkdir", "touch", "rm", "rmdir", "chmod", "tee", "sed", "echo", "printf", "cat", "head", "tail", "wc", "ls", "stat", "file",
   "grep", "egrep", "fgrep", "rg", "awk", "jq", "cut", "tr", "sort", "uniq", "diff", "basename", "dirname", "date", "sleep", "test", "[", "true", "false", ":",
-  "export", "set", "setopt", "unset", "exit",
+  "export", "set", "setopt", "unset", "exit", "return",
 ])
 /** git commands that check nothing out: a link the repository tracks would arrive with its files. */
 const GIT_CHECKS_NOTHING_OUT = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch)$/

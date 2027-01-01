@@ -139,10 +139,11 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const stdin = extractHeredocText(n.Redirs as Array<Record<string, unknown>>)
     const inner = extractCommandInfos(n.Cmd, vars, landingEvals)
     // Leftmost command owns the redirect: in `psql <<EOF | head`, the
-    // heredoc feeds psql, not head.
-    if (stdin !== null && inner.length > 0) inner[0]!.stdin = stdin
+    // heredoc feeds psql, not head. Any command of a group may read it.
+    const readers = isGroup(n.Cmd) ? inner : inner.slice(0, 1)
+    if (stdin !== null) for (const [i, reader] of readers.entries()) if (i === 0 || (reader.stdin === undefined && !reader.stdinFromPipe)) reader.stdin = stdin
     // `python3 - <<< "$(curl …)"` and `bash < <(curl …)` are `curl … | …`.
-    if (inner.length > 0 && n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) Object.assign(inner[0]!, { stdinFromPipe: true, fetched: true })
+    if (n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) for (const reader of readers) Object.assign(reader, { stdinFromPipe: true, fetched: true })
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
     for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
@@ -156,8 +157,7 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const left = extractCommandInfos(n.X, vars, landingEvals)
     const right = extractCommandInfos(n.Y, vars, landingEvals)
     // Every command of a group shares the pipe: `| { true; python3 -; }`.
-    const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
-    const readers = group ? right : right.slice(0, 1)
+    const readers = isGroup((n.Y as Record<string, unknown>).Cmd) ? right : right.slice(0, 1)
     const prints = left.filter((c) => !c.expanded)
     const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
     for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
@@ -183,6 +183,9 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
 
   return commands
 }
+
+/** `{ …; }` and `( … )`, whose commands share one standard input. */
+const isGroup = (cmd: unknown): boolean => /^(?:Subshell|Block)$/.test(String((cmd as Record<string, unknown> | undefined)?.Type))
 
 const READS: ReadonlySet<unknown> = new Set([REDIR.in, REDIR.wordHdoc, REDIR.hdoc, REDIR.dashHdoc])
 const WRAPS = /^(?:timeout|nice|nohup|env|command|exec|sudo|time|caffeinate)$/

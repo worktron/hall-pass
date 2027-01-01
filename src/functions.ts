@@ -164,11 +164,8 @@ class Expander {
     try {
       if (call.inside.includes(name) || at < offset(decl.End) || ++this.calls > MAX_CALLS || this.borrows(words, call)) unclear()
       const body = this.body(decl.Body as Node, { args: words.slice(1), inside: [...call.inside, name], at, loops: call.loops, set: new Set([...call.set, ...this.sets.get(name)!]) })
-      // The shell runs what is inside the words before the body, and a branch switch there decides what the body's push is.
-      const inWords = nodesIn(words).filter((n) => n.Type === "CmdSubst" || n.Type === "ProcSubst")
-      if (saysGit(inWords) && saysGit(body)) unclear()
-      // The body comes first: what the line sends the call, its first command reads.
-      return { Type: "Block", Stmts: [body, { Cmd: { ...filled, Expanded: true } }] }
+      // The call comes first, as the shell runs what is inside its words before the body: a branch switch there decides what the body pushes.
+      return { Type: "Block", Stmts: [{ Cmd: { ...filled, Expanded: true } }, body] }
     } catch (error) {
       if (error instanceof Unclear) return filled
       throw error
@@ -305,29 +302,67 @@ class Expander {
     })
   }
 
-  /** Whether the shell surely makes exactly one argument of this word, so the ones after it keep their numbers. */
+  /**
+   * Whether the shell surely makes exactly one argument of this word, so the
+   * ones after it keep their numbers. Only shapes known to be one word pass:
+   * bash, zsh and zsh's options each split or expand others in their own way.
+   */
   private isOneWord(word: Node, call: Call): boolean {
-    const bare = list(word.Parts).map((p) => (p.Type === "Lit" ? String(p.Value ?? "").replace(/\\[\s\S]/g, "_") : "_")).join("")
-    // Some of these are patterns or lists only under an option of zsh that the user's own settings may turn on.
-    if (/^=|^~[^/]|[*?[^#]|\{[^]+\}/.test(bare)) return false
-    return list(word.Parts).every((part) => {
+    const parts = list(word.Parts)
+    return parts.length > 0 && parts.every((part, i) => {
+      const next = parts[i + 1]
       switch (part.Type) {
-        case "Lit": case "SglQuoted": case "ArithmExp": case "ProcSubst":
+        case "SglQuoted": case "ProcSubst":
           return true
         case "DblQuoted":
-          return !nodesIn(part.Parts).some((n) => n.Type === "ParamExp" && (paramName(n) === "@" || n.Index !== undefined || n.Names !== undefined))
+          return isOneInQuotes(list(part.Parts))
+        case "ArithmExp":
+          return !this.separatorMoves
+        case "Lit": {
+          const bare = String(part.Value ?? "").replace(/\\[^\n]/g, "_")
+          return PLAIN_TEXT.test(i === 0 ? bare.replace(/^~(?=\/|$)/, "") : bare) && !(i === 0 && bare.startsWith("="))
+        }
         case "ParamExp": {
-          if (!isPlainRead(part)) return false
-          if (resolveRead(part, this.known) !== null) return true
+          // zsh reads `$x[@]` and `$x:h` as a part of the value.
+          if (!isPlainRead(part) || this.separatorMoves || (next?.Type === "Lit" && /^[[:]/.test(String(next.Value)))) return false
+          const known = resolveRead(part, this.known)
           const name = paramName(part)
-          const values = this.values.get(name)
-          return call.loops.has(name) && values !== undefined && !this.separatorMoves && !this.written.some((text) => text.includes(name)) && values.every((v) => v !== "" && !/[\s*?[{$`~=]/.test(v))
+          const values = known !== null ? [known] : call.loops.has(name) && !this.written.some((text) => text.includes(name)) ? this.values.get(name) : undefined
+          return values !== undefined && values.every((v) => v !== "" && PLAIN_TEXT.test(v) && !(i === 0 && v.startsWith("=")))
         }
         default:
           return false
       }
     })
   }
+}
+
+/** Text no shell splits, expands or reads as a pattern when it stands without quotes. */
+const PLAIN_TEXT = /^[\p{L}\p{N}_@%+=:,./-]*$/u
+
+/** Whether what stands between double quotes is one argument. `"$@"`, `"$x[@]"`, `"$=x"` and `"${(s: :)x}"` are several in zsh. */
+function isOneInQuotes(parts: Node[]): boolean {
+  return parts.every((part, i) => {
+    const next = parts[i + 1]
+    switch (part.Type) {
+      case "Lit":
+        // A `$` that bash leaves as text may start a value in zsh. At the end of a pattern it is text in both.
+        return !/\$(?![\s|)/]|$)/.test(String(part.Value ?? "").replace(/\\[\s\S]/g, "_")) && !(next && /(?:^|[^\\])\$$/.test(String(part.Value ?? "")))
+      case "CmdSubst": case "ArithmExp":
+        return true
+      case "ParamExp": {
+        const { Exp, Repl, Slice, Length, ...read } = part
+        if (paramName(part) === "@" || !isPlainRead(read) || (next?.Type === "Lit" && String(next.Value).startsWith("["))) return false
+        return nodesIn([Exp, Repl, Slice]).every((n) => !Array.isArray(n.Parts) || isOneInQuotes(list(n.Parts)))
+      }
+      case "DblQuoted":
+        return isOneInQuotes(list(part.Parts))
+      case "SglQuoted":
+        return true
+      default:
+        return false
+    }
+  })
 }
 
 /** A word's value as parts that read the same inside quotes: its text with the quoting gone, its expansions as they are. */
@@ -385,6 +420,7 @@ function writtenNames(n: Node): Array<string | null> {
   const [name] = pastPrefix(words)
   // `set -A name …` fills an array in zsh, and `set -o braceccl` makes two words of `{ab}`.
   if (name === "set") return changesReading(words) ? [null] : []
+  if (/^(?:setopt|unsetopt|emulate)$/.test(name ?? "")) return [null]
   if (name === "printf") {
     return words.flatMap((word, i) => {
       const text = literalText(word)
@@ -412,9 +448,6 @@ function changesReading(words: Node[]): boolean {
   }
   return false
 }
-
-/** Whether any text under these nodes names git. */
-const saysGit = (tree: unknown): boolean => nodesIn(tree).some((n) => typeof n.Value === "string" && /\bgit\b/.test(n.Value))
 
 /** A command that may change which function a name runs. */
 function mayRedefine(n: Node, names: ReadonlySet<string>): boolean {
