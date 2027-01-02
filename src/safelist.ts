@@ -50,7 +50,7 @@ export const SAFE_COMMANDS = new Set([
   "echo", "printf", "pwd", "which", "whoami", "test", "[", "true", "false",
   "cd", "pushd", "popd", "export", "set", "unset", "read",
   "type", "date", "seq", "uuidgen", "bc",
-  ":", "break", "continue", "exit",   // null command and loop control
+  ":", "break", "continue", "exit", "return",   // null command, loop control, leaving a function
   "umask",                    // affects only the hook's own subshell
 
   // ── System info (read-only) ──────────────────────────────────────────

@@ -82,7 +82,8 @@ export function gateWrite(ast: unknown, command: string, options: { shfmtBin: st
 /** Text without the quoting and percent escapes a word can be broken up with, for a look at what it may name. */
 const unquoted = (text: string): string => text.replace(/['"\\]/g, "").replace(/%([2-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
 
-function worst(verdicts: Iterable<GateVerdict>): GateVerdict {
+/** The strictest of several answers. */
+export function worstVerdict(verdicts: Iterable<GateVerdict>): GateVerdict {
   let result: GateVerdict = null
   for (const verdict of verdicts) {
     if (verdict === "write") return verdict
@@ -98,7 +99,7 @@ function scan(tree: unknown, outer: PossibleValues, line: Line, depth: number): 
   for (const [name, list] of possibleValues(ast)) values.set(name, [...new Set([...(outer.get(name) ?? []), ...list])])
   if (!values.has("METAMAX_PORT")) values.set("METAMAX_PORT", [line.port || DEFAULT_PORT])
   const lists = wordLists(ast, commands, values)
-  return worst(commands.flatMap((command) => variants(command, values, lists).map((words) => judge(words, command, values, line, depth))))
+  return worstVerdict(commands.flatMap((command) => variants(command, values, lists).map((words) => judge(words, command, values, line, depth))))
 }
 
 type Node = Record<string, unknown>
@@ -275,7 +276,7 @@ function judge(words: string[], command: CommandInfo, values: PossibleValues, li
       if (ast) verdicts.push(scan(ast, values, line, depth + 1))
     }
   }
-  return worst(verdicts)
+  return worstVerdict(verdicts)
 }
 
 function parse(script: string, shfmtBin: string): unknown {
@@ -299,7 +300,7 @@ interface Request {
 }
 
 function judgeFetch(name: string, args: string[], more: boolean, line: Line): GateVerdict {
-  return worst((name === "curl" ? curlRequests(args) : [wgetRequest(args)]).map((request) => {
+  return worstVerdict((name === "curl" ? curlRequests(args) : [wgetRequest(args)]).map((request) => {
     const loose = more || request.loose === true
     const method = (request.method ?? request.implied ?? "GET").toUpperCase()
     const reads = READ_METHODS.has(method)

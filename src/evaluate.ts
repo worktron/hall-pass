@@ -87,6 +87,8 @@ export interface EvalContext {
   strictPlaceholders?: boolean
   /** Set inside a `bash -c` or `eval` script: its variables' values were not worked out, so no value check follows the rule that reads one. */
   nested?: boolean
+  /** The functions the line defines: a call of one that functions.ts could not follow is unknown, whatever command its name also is. */
+  functions: ReadonlySet<string>
   /** The line sets GIT_DIR or another variable of NAMES_REPOSITORY, so a git command may be about any repository. */
   gitMoved?: boolean
   /** Whether the line may set ENV, and the interactive shell on it that would run the file ENV names. Shared with the scripts inside it. */
@@ -129,6 +131,7 @@ export function createEvalContext(
     pipelineCommands,
     earlier: [],
     ranInside: [],
+    functions: new Set(),
     startupFile: { maySet: false },
     scripts: { left: 600 },
     evaluate: (cmd) => evaluateBashCommand(cmd, ctx),
@@ -168,6 +171,8 @@ export function evaluateBashCommand(rawCmdInfo: CommandInfo, ctx: EvalContext): 
       unreadable: true,
     }
   }
+  const { name, path, expanded, program } = rawCmdInfo
+  if (!expanded && !program && path === undefined && ctx.functions.has(name) && (result.decision === "allow" || result.decision === "feedback")) return { decision: "pass", reason: `unknown: ${name}`, form: true }
   return result
 }
 
@@ -320,7 +325,10 @@ function evaluateSteps(rawCmdInfo: CommandInfo, ctx: EvalContext, onUnknownPath:
     return { decision: "prompt", reason: "op: command held in a variable", message: `"${name}" is held in a variable hall-pass cannot read and is given a 1Password address; it asks every time`, hard: true }
   }
 
-  // 9. Unknown command → pass (no opinion, let Claude Code decide)
+  // 9. A function of the line: what it runs is judged beside it (functions.ts).
+  if (rawCmdInfo.expanded && name === rawCmdInfo.name) return { decision: "allow", reason: `function: ${name}` }
+
+  // 10. Unknown command → pass (no opinion, let Claude Code decide)
   return { decision: "pass", reason: `unknown: ${name}` }
 }
 

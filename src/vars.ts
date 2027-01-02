@@ -475,8 +475,11 @@ function unquotedText(word: Node): string {
   return ((word.Parts as Node[] | undefined) ?? []).map((p) => (p.Type === "Lit" ? String(p.Value ?? "") : "_")).join("")
 }
 
+/** Whether the shell may make several words, or other ones, of this word's own text: a brace list, a wildcard. */
+export const expandsToMore = (word: Node): boolean => NAME_EXPANSION.test(unquotedText(word))
+
 /** The text of a Word made only of literal parts, or null if the shell would expand any of it. */
-function literalText(word: Node, quoting: "none" | "double" = "none"): string | null {
+export function literalText(word: Node, quoting: "none" | "double" = "none"): string | null {
   const parts = word.Parts as Node[] | undefined
   if (!parts) return null
   let text = ""

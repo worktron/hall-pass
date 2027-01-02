@@ -18,6 +18,7 @@ import { landingsIn, scopeOf, stopsAtFailure, type Scope } from "./places.ts"
 import { unwrapCommand } from "./wrappers.ts"
 import { expandTilde } from "./config.ts"
 import { commandVariants, possibleValues, substitute } from "./values.ts"
+import { functionNames } from "./functions.ts"
 import { existsSync, lstatSync } from "fs"
 
 export type Inspector = (cmdInfo: CommandInfo, ctx: EvalContext) => EvalResult
@@ -69,7 +70,7 @@ function touches(name: string, path: string, operation: "read" | "write", ctx: E
 /** The command a wrapper runs, reading the wrapper's own input. */
 export function named(words: string[], assigns: CommandInfo["assigns"], outer: CommandInfo): CommandInfo {
   const name = words[0]!.split("/").pop()!
-  return { name, args: [name, ...words.slice(1)], assigns, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }), ...(outer.fetched && { fetched: true }), ...(outer.pipedText !== undefined && { pipedText: outer.pipedText }) }
+  return { name, args: [name, ...words.slice(1)], assigns, program: true, ...(words[0] !== name && { path: words[0]! }), ...(outer.stdinFromPipe && { stdinFromPipe: true }), ...(outer.stdin !== undefined && { stdin: outer.stdin }), ...(outer.fetched && { fetched: true }), ...(outer.pipedText !== undefined && { pipedText: outer.pipedText }) }
 }
 
 /** Severity order: a hard stop, a judgment call, an unknown command, a nudge, an allow. */
@@ -88,6 +89,7 @@ function judgeScript(script: string, ctx: EvalContext, safe: EvalResult, args: s
   const values = possibleValues(ast, { args })
   const inner = ctx.within(scopeOf(ctx.scope, ast, commands, script), commands)
   inner.allWorked = ctx.allWorked && stopsAtFailure(ast)
+  inner.functions = new Set([...ctx.functions, ...functionNames(ast)])
   const results: EvalResult[] = []
   const assigns = extractAllAssigns(ast)
   if (maySetEnv(script, commands, assigns)) ctx.startupFile.maySet = true

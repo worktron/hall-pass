@@ -69,6 +69,12 @@ export interface CommandInfo {
    */
   stdin?: string
   /**
+   * Set when a redirect of its own, or of a group it is in, feeds it: "certain"
+   * for a heredoc or a file by name, so nothing further out does, "maybe" for
+   * one that can lead back out (`<&0`, `< /dev/stdin`, `< "$F"`).
+   */
+  ownInput?: "certain" | "maybe"
+  /**
    * True when this command is the right-hand side of a pipe, so its standard
    * input is whatever the left-hand side produced.
    *
@@ -84,6 +90,12 @@ export interface CommandInfo {
   landingEval?: true
   /** True when a download reaches this command: piped in, or run by a substitution in its words or its input. */
   fetched?: true
+  /** True for a call of a function the line defines, whose body stands beside it (functions.ts): only its own words are left to judge. */
+  expanded?: true
+  /** True for a command inside a call's words where the function's body reads them: it ran once, before the body. */
+  repeated?: true
+  /** True when another command runs this one (`command ls`, `env ls`), which finds a program and never a function. */
+  program?: true
   /** The text piped in, when `echo` or `printf` writes it out on the line: what xargs hands on. */
   pipedText?: string
 }
@@ -136,9 +148,12 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const inner = extractCommandInfos(n.Cmd, vars, landingEvals)
     // Leftmost command owns the redirect: in `psql <<EOF | head`, the
     // heredoc feeds psql, not head.
-    if (stdin !== null && inner.length > 0) inner[0]!.stdin = stdin
+    if (stdin !== null && inner.length > 0 && !inner[0]!.ownInput) inner[0]!.stdin = stdin
+    const readers = sharesInput(n.Cmd) ? inner : inner.slice(0, 1)
     // `python3 - <<< "$(curl …)"` and `bash < <(curl …)` are `curl … | …`.
-    if (inner.length > 0 && n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) Object.assign(inner[0]!, { stdinFromPipe: true, fetched: true })
+    if (n.Redirs.some((r: Record<string, unknown>) => READS.has(r.Op) && runsDownload(r))) for (const [i, reader] of readers.entries()) if (i === 0 || reader.ownInput !== "certain") Object.assign(reader, { stdinFromPipe: true, fetched: true })
+    const inputs = n.Redirs.filter(isInput)
+    if (inputs.length > 0) for (const reader of readers) if (reader.ownInput !== "certain") reader.ownInput = inputs.every(isItsOwn) ? "certain" : "maybe"
     commands.push(...inner)
     // Redirect targets can themselves contain command substitutions.
     for (const redir of n.Redirs) commands.push(...extractCommandInfos(redir, vars, landingEvals))
@@ -153,9 +168,13 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
     const right = extractCommandInfos(n.Y, vars, landingEvals)
     // Every command of a group shares the pipe: `| { true; python3 -; }`.
     const group = /^(?:Subshell|Block)$/.test(String(((n.Y as Record<string, unknown>).Cmd as Record<string, unknown> | undefined)?.Type))
-    const readers = group ? right : right.slice(0, 1)
-    const pipedText = left.length === 1 ? printedText(left[0]!) : undefined
-    for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, left.some((c) => isDownload(c.args)) && { fetched: true }, pipedText !== undefined && { pipedText })
+    const download = left.some((c) => isDownload(c.args))
+    // In a loop or a branch a later command counts only for a download: most read nothing.
+    const readers = group ? right : right.filter((c, i) => i === 0 || (download && c.ownInput !== "certain" && sharesInput((n.Y as Record<string, unknown>).Cmd)))
+    // What a pipe inside the group hands on is not this one's text.
+    const prints = left.filter((c) => !c.expanded)
+    const pipedText = prints.length === 1 ? printedText(prints[0]!) : undefined
+    for (const reader of readers) Object.assign(reader, { stdinFromPipe: true }, download && { fetched: true }, pipedText !== undefined && !reader.stdinFromPipe && { pipedText })
     return [...left, ...right]
   }
 
@@ -177,6 +196,19 @@ export function extractCommandInfos(node: unknown, vars?: LiteralVars, landingEv
   }
 
   return commands
+}
+
+/** Whether the commands inside share one standard input: `{ …; }`, `( … )`, a loop, a branch. */
+const sharesInput = (cmd: unknown): boolean => /^(?:Subshell|Block|(?:If|While|For|Case|Time)Clause)$/.test(String((cmd as Record<string, unknown> | undefined)?.Type))
+
+/** Whether a redirect feeds the command's standard input, and not another descriptor. */
+const isInput = (r: Record<string, unknown>): boolean => (READS.has(r.Op) || r.Op === REDIR.dupIn || r.Op === REDIR.readWrite) && (!r.N || (r.N as Record<string, unknown>).Value === "0")
+
+/** Whether an input redirect surely reads something other than the input around it. */
+function isItsOwn(r: Record<string, unknown>): boolean {
+  if (r.Op !== REDIR.in) return r.Op === REDIR.hdoc || r.Op === REDIR.dashHdoc || r.Op === REDIR.wordHdoc
+  const word = r.Word as Record<string, unknown>
+  return isFullyLiteral(word) && !/(?:^|\/)(?:dev|proc)\//.test(extractWordValue(word) ?? "/dev/")
 }
 
 const READS: ReadonlySet<unknown> = new Set([REDIR.in, REDIR.wordHdoc, REDIR.hdoc, REDIR.dashHdoc])
@@ -216,7 +248,7 @@ function callInfo(n: Record<string, unknown>, vars?: LiteralVars): CommandInfo |
   while (args[0] === "") args.shift()
   if (args.length === 0) return null
   const name = args[0]!.split("/").pop()!
-  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n), ...(runsDownload(n.Args) && { fetched: true as const }) }
+  return { name, args: [name, ...args.slice(1)], ...(args[0] !== name && { path: args[0] }), assigns: extractAssigns(n), ...(runsDownload(n.Args) && { fetched: true as const }), ...(n.Expanded === true && { expanded: true as const }), ...(n.Repeated === true && { repeated: true as const }) }
 }
 
 /**
@@ -239,9 +271,8 @@ function extractHeredocText(redirs: Array<Record<string, unknown>>): string | nu
 
   // Beside a file, the text is not all the command reads: in
   // `psql <<EOF … EOF < other.sql` bash feeds it the last input, zsh both.
-  const FILE_INPUT: unknown[] = [REDIR.in, REDIR.dupIn]
-  const readsStdin = (r: Record<string, unknown>) => !r.N || (r.N as Record<string, unknown>).Value === "0"
-  if (redirs.some((r) => FILE_INPUT.includes(r.Op) && readsStdin(r))) return null
+  const FILE_INPUT: unknown[] = [REDIR.in, REDIR.dupIn, REDIR.readWrite]
+  if (redirs.some((r) => FILE_INPUT.includes(r.Op) && isInput(r))) return null
   for (const redir of redirs) {
     const op = redir.Op as string | undefined
     // << and <<- carry the body in .Hdoc; <<< puts its string in .Word.

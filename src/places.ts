@@ -84,15 +84,16 @@ type Node = Record<string, unknown>
 /**
  * The scope of a script that starts in `outer`. `ast` is the script's shfmt
  * AST, `commands` its commands as extractCommandInfos returned them (in
- * source order), `text` the script itself.
+ * source order), `text` the script itself, and `typed` its commands before
+ * functions.ts put a body at each call, which count as often as `text` says them.
  */
-export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>): Scope {
+export function scopeOf(outer: Scope, ast: unknown, commands: CommandInfo[], text: string, landingEvals?: ReadonlySet<object>, typed: CommandInfo[] = commands): Scope {
   const scope: Scope = {
     places: placesOf(outer.places, ast, commands),
     perhaps: foldersReached(outer.places ?? outer.perhaps, commands),
     tmpdirTrusted: outer.tmpdirTrusted && !writesVariable("TMPDIR", ast, text, undefined, landingEvals),
     pagerTrusted: outer.pagerTrusted && !writesVariable("PAGER", ast, text.replace(/\b(?:MAN)?PAGER=cat(?=[\s;]|$)/g, ""), undefined, landingEvals),
-    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, commands, text, landingEvals),
+    splitsOnSpaces: outer.splitsOnSpaces && !changesIfs(ast, typed, text, landingEvals),
     metamaxHome: metamaxHomeOf(outer.metamaxHome, ast, text, landingEvals),
     madeLinks: outer.madeLinks,
     mayMakeLinks: outer.mayMakeLinks || commands.some((c) => mayMakeLink(c, GIT_CHECKS_NOTHING_OUT)),
@@ -215,7 +216,7 @@ export function metamaxHomeOf(outer: string | null, ast: unknown, text: string, 
 const MAKES_NO_LINK = new Set([
   "cd", "chdir", "pushd", "popd", "pwd", "mkdir", "touch", "rm", "rmdir", "chmod", "tee", "sed", "echo", "printf", "cat", "head", "tail", "wc", "ls", "stat", "file",
   "grep", "egrep", "fgrep", "rg", "awk", "jq", "cut", "tr", "sort", "uniq", "diff", "basename", "dirname", "date", "sleep", "test", "[", "true", "false", ":",
-  "export", "set", "setopt", "unset", "exit",
+  "export", "set", "setopt", "unset", "exit", "return",
 ])
 /** git commands that check nothing out: a link the repository tracks would arrive with its files. */
 const GIT_CHECKS_NOTHING_OUT = /^(?:init|config|add|commit|status|log|diff|show|rev-parse|check-ignore|ls-files|branch)$/
@@ -234,6 +235,7 @@ const mayNameGitFolder = (text: string): boolean => /[$`*?[{]|\.git(?![\w-])|GIT
 
 /** `plainGit`: the git commands that do not count. */
 function mayMakeLink(raw: CommandInfo, plainGit: RegExp): boolean {
+  if (raw.expanded) return false   // its body is among the commands
   const { name, args, path } = unwrapCommand(raw)
   if (path !== undefined && !/^\/(?:usr\/)?bin\/[\w[]+$/.test(path)) return true
   // A plain cp follows a link; with -R, -P or -a it copies the link itself.
